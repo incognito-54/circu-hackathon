@@ -1,5 +1,7 @@
 .env
 .env.local
+.vercel/
+.venv/
 .market.sqlite3*
 __pycache__/
 node_modules/

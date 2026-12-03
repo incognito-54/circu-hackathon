@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from http.cookiejar import CookieJar
@@ -10,17 +11,36 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, Request, build_opener
+from uuid import uuid4
 
 import market
 
 
 class MarketplaceTest(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        db = patch.object(market, "DB", Path(temp.name) / "test.sqlite3")
-        db.start()
-        self.addCleanup(db.stop)
+        dsn = os.environ.get("TEST_DATABASE_URL")
+        if dsn:
+            import psycopg
+            from psycopg.conninfo import make_conninfo
+            from psycopg.sql import Identifier, SQL
+
+            name = f"test_{uuid4().hex}"
+            schema = Identifier(name)
+            with psycopg.connect(dsn) as db:
+                db.execute(SQL("CREATE SCHEMA {}").format(schema))
+
+            def drop_schema():
+                with psycopg.connect(dsn) as db:
+                    db.execute(SQL("DROP SCHEMA {} CASCADE").format(schema))
+
+            self.addCleanup(drop_schema)
+            test_dsn = make_conninfo(dsn, options=f"-c search_path={name}")
+        else:
+            test_dsn = ""
+            temp = tempfile.TemporaryDirectory()
+            self.addCleanup(temp.cleanup)
+            self.enter_patch(patch.object(market, "DB", Path(temp.name) / "test.sqlite3"))
+        self.enter_patch(patch.dict(os.environ, {"DATABASE_URL": test_dsn}))
         market.init_db()
         self.server = market.ThreadingHTTPServer(("127.0.0.1", 0), market.Handler)
         self.addCleanup(self.server.server_close)
@@ -28,6 +48,10 @@ class MarketplaceTest(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
         self.url = f"http://127.0.0.1:{self.server.server_port}/api/"
         self.guest = build_opener(HTTPCookieProcessor(CookieJar()))
+
+    def enter_patch(self, patcher):
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def call(self, client, path, data=None):
         request = Request(self.url + path, data=None if data is None else json.dumps(data).encode(),
@@ -86,6 +110,20 @@ class MarketplaceTest(unittest.TestCase):
             result = self.call(client, "description", {**payload, "title": "カメラ", "password": "do not send"})
             self.assertEqual(result, (200, {"description": "説明文の下書き"}))
             self.assertNotIn("do not send", call.call_args.args[0].data.decode())
+
+    def test_seed_and_login_name_limit(self):
+        market.init_db()
+        self.assertEqual(len(self.call(self.guest, "catalog")[1]["items"]), 4)
+        client = self.register("CaseSensitive")
+        same_name = {"name": "casesensitive", "password": "synthetic-password"}
+        self.assertEqual(self.call(client, "register", same_name)[0], 409)
+        self.assertEqual(self.call(client, "login", same_name)[0], 200)
+
+        now = time.time()
+        with patch.object(market.time, "time", return_value=now):
+            for _ in range(10):
+                market.enforce_limits(("auth", market.session_digest("limited"), 60, 10))
+            self.assertEqual(self.call(client, "login", {**same_name, "name": "LIMITED"})[0], 429)
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ AIコースを想定し、Python・Reactで登録、ログイン、出品、検�
 
 ## 起動方法
 
-`hackathon/` で以下を実行します。Python 3.9以上、Node.js 22.12以上が必要です。
+リポジトリのルートで以下を実行します。Python 3.9以上（SQLite 3.35以上）、Node.js 22.12以上が必要です。カリキュラムのリポジトリ内では `hackathon/` がこのアプリのルートです。
 
 ```sh
 npm --prefix web ci
@@ -31,9 +31,9 @@ python3 server/market.py
 
 ## データとAPI
 
-`users` が出品者・購入者および `sessions` に関連し、`listings` に販売状態と購入日時を記録します。商品の購入は販売可能な行を条件付きで更新し、同時購入が発生しても成功するのは1件です。
+`users` が出品者・購入者および `sessions` に関連し、`listings` に販売状態と購入日時を記録します。商品の購入は販売可能な行を条件付きで更新し、同時購入が発生しても成功するのは1件です。ログイン・登録の試行回数はユーザー名ごとに、Geminiへのリクエスト回数はユーザーごととアプリ全体で制限します。制限回数はDBに保存するため、Cloud Runに複数のインスタンスがあっても共有されます。
 
-- `GET /api/catalog`, `GET /api/me`, `GET /api/purchases`
+- `GET /api/health`, `GET /api/catalog`, `GET /api/me`, `GET /api/purchases`
 - `POST /api/register`, `/api/login`, `/api/logout`
 - `POST /api/listings`, `/api/purchase`, `/api/estimate`, `/api/description`
 
@@ -41,4 +41,22 @@ python3 server/market.py
 python3 -m unittest discover -s server -q
 ```
 
-今回の構成はローカルデモ用です。Cloud Run・Vercel・Cloud SQLでの公開、Cloud SQLへの永続化、Gemini実アカウントでの疎通確認は今後の作業です。公開前にHTTPSとセキュアCookieを有効にし、ログインおよびGemini呼び出しに制限を設けます。
+## Cloud Run・Cloud SQL・Vercel
+
+1. Google CloudでCircu用のCloud SQL for PostgreSQLのデータベースとDBユーザーを用意します。Cloud Runの実行サービスアカウントにCloud SQL Clientを付与し、使用するSecret Managerのシークレットへのアクセスを許可します。`DATABASE_URL` は libpq 接続文字列で、Cloud SQLのUnixソケットを使う場合は `host=/cloudsql/接続名 dbname=circu user=アプリ用ユーザー password=パスワード` の形式です。これをSecret Managerに保存します。[Cloud SQLの接続手順](https://docs.cloud.google.com/sql/docs/postgres/connect-run)
+2. リポジトリのルートで、対象プロジェクト、リージョン、Cloud SQLの接続名、実行サービスアカウント、DB接続文字列のシークレット名を指定してデプロイします。初回起動時にテーブルとデモ商品が作成されます。
+
+   ```sh
+   gcloud run deploy circu-api --source=server \
+     --project="$CIRCU_GCP_PROJECT" --region="$CIRCU_GCP_REGION" \
+     --service-account="$CIRCU_SERVICE_ACCOUNT" \
+     --add-cloudsql-instances="$CIRCU_SQL_INSTANCE" \
+     --set-secrets="DATABASE_URL=$CIRCU_DATABASE_SECRET:latest" \
+     --allow-unauthenticated --concurrency=4 --max-instances=2 --timeout=30s
+   ```
+
+   Cloud RunのURLで `/api/health` が `{"ok": true}` を返すことを確かめます。Geminiを使う場合は、`GEMINI_API_KEY` をSecret Managerから、`GEMINI_MODEL` を通常の環境変数としてCloud Runに設定します。
+
+3. VercelのRoot Directoryを `web` に設定し、`CIRCU_API_ORIGIN` にCloud RunのHTTPS URLを入れてデプロイします。`web/vercel.ts` が `/api/*` をCloud Runに転送するため、ブラウザーからは画面とAPIが同じオリジンになります。Cloud RunのコンテナではSecure Cookieが有効です。VercelのURLで登録、出品、別アカウントでのデモ購入、購入履歴の反映までを確認します。[Vercelの外部URLへのリライト](https://vercel.com/docs/routing/rewrites)
+
+ローカルのSQLiteとCloud SQLにはそれぞれ別のデータが保存されます。PostgreSQLでテストする場合は、`server/requirements.txt` をインストールし、テスト用DBの接続文字列を `TEST_DATABASE_URL` に設定して上記のテストコマンドを実行します。
