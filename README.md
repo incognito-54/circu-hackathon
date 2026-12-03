@@ -29,6 +29,8 @@ python3 server/market.py
 
 `GEMINI_API_KEY` と、対象アカウントで利用できるモデルIDを `GEMINI_MODEL` に設定してPythonサーバーを起動します。商品名・カテゴリ・状態のみを送信し、返った説明は出品者が編集してから保存できます。[Gemini APIの仕様](https://aistudio.google.com/api-reference/interactions-api)
 
+Cloud Runでは `GEMINI_GOOGLE_CLOUD_PROJECT` に課金先プロジェクトIDを設定すると、実行サービスアカウントでGoogle CloudのGeminiを利用します。APIを有効にし、サービスアカウントに `aiplatform.endpoints.predict` 権限を付与して、`GEMINI_MODEL=gemini-3.1-flash-lite` を設定します。ローカルで同じ接続方式を使う場合は、Python 3.10以上で `server/requirements.txt` をインストールし、アプリケーションのデフォルト認証情報を設定します。生成はアプリ全体で1日30回（UTC）、利用者ごとに1分4回までです。[Google CloudのGemini API](https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/models/inference)
+
 ## データとAPI
 
 `users` が出品者・購入者および `sessions` に関連し、`listings` に販売状態と購入日時を記録します。商品の購入は販売可能な行を条件付きで更新し、同時購入が発生しても成功するのは1件です。ログイン・登録の試行回数はユーザー名ごとに、Geminiへのリクエスト回数はユーザーごととアプリ全体で制限します。制限回数はDBに保存するため、Cloud Runに複数のインスタンスがあっても共有されます。
@@ -55,7 +57,7 @@ python3 -m unittest discover -s server -q
      --allow-unauthenticated --concurrency=4 --max-instances=2 --timeout=30s
    ```
 
-   Cloud RunのURLで `/api/health` が `{"ok": true}` を返すことを確かめます。Geminiを使う場合は、`GEMINI_API_KEY` をSecret Managerから、`GEMINI_MODEL` を通常の環境変数としてCloud Runに設定します。
+   Cloud RunのURLで `/api/health` が `{"ok": true}` を返すことを確かめます。Geminiを使う場合は、上記のGoogle Cloud向け設定を追加します。
 
 3. VercelのRoot Directoryを `web` に設定し、`CIRCU_API_ORIGIN` にCloud RunのHTTPS URLを入れてデプロイします。`web/vercel.ts` が `/api/*` をCloud Runに転送するため、ブラウザーからは画面とAPIが同じオリジンになります。Cloud RunのコンテナではSecure Cookieが有効です。VercelのURLで登録、出品、別アカウントでのデモ購入、購入履歴の反映までを確認します。[Vercelの外部URLへのリライト](https://vercel.com/docs/routing/rewrites)
 

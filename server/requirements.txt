@@ -1,1 +1,2 @@
 psycopg[binary]==3.2.13
+google-auth[requests]==2.63.2; python_version >= "3.10"

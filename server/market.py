@@ -25,6 +25,11 @@ ASSETS = ROOT / "web" / "dist"
 DB = Path(os.environ.get("MARKET_DB", ROOT / ".market.sqlite3"))
 TTL = 86_400
 ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+DESCRIPTION_INSTRUCTION = (
+    "入力された商品情報だけに基づく日本語の商品説明を100字程度で書く。"
+    "未提供の仕様、使用回数、保証などは推測せず、説明文のみ返す。"
+)
+DESCRIPTION_TOKEN_LIMIT = 256
 ITEMS = [
     ("生成りのキャンバストート", "A4が入る帆布のトートバッグ。内ポケットが1つあります。", "ファッション", "良好", 3200),
     ("フィルムカメラ入門セット", "35mmフィルム用。ストラップと説明書付き。", "家電", "良好", 9800),
@@ -173,30 +178,71 @@ def create_session(db, user):
 
 def gemini_description(title, category, condition, user_id):
     key, model = os.getenv("GEMINI_API_KEY"), os.getenv("GEMINI_MODEL")
-    if not key or not model:
+    project = os.getenv("GEMINI_GOOGLE_CLOUD_PROJECT")
+    if not model or not (key or project):
         raise Problem(503, "Geminiの接続設定が必要です。")
-    enforce_limits(("gemini", "global", 3600, 100), ("gemini", str(user_id), 60, 4))
+    enforce_limits(("gemini", "global", TTL, 30), ("gemini", str(user_id), 60, 4))
+    product = json.dumps({"商品名": title, "カテゴリ": category, "状態": condition}, ensure_ascii=False)
+    try:
+        if project:
+            text = gemini_cloud_description(project, model, product)
+        else:
+            text = gemini_developer_description(key, model, product)
+        if text:
+            return text[:800]
+    except (OSError, URLError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        logging.warning("Gemini response failed (%s)", type(exc).__name__)
+    raise Problem(502, "商品説明を生成できませんでした。少し待ってから再試行できます。")
+
+
+def gemini_developer_description(key, model, product):
     body = {
-        "system_instruction": "入力された商品情報だけに基づく日本語の商品説明を100字程度で書く。未提供の仕様、使用回数、保証などは推測せず、説明文のみ返す。",
-        "input": json.dumps({"商品名": title, "カテゴリ": category, "状態": condition}, ensure_ascii=False),
+        "system_instruction": DESCRIPTION_INSTRUCTION,
+        "input": product,
         "model": model,
         "store": False,
+        "generation_config": {"max_output_tokens": DESCRIPTION_TOKEN_LIMIT},
     }
     request = Request("https://generativelanguage.googleapis.com/v1beta/interactions",
                       data=json.dumps(body).encode(), headers={"Content-Type": "application/json",
                       "Api-Revision": "2026-05-20"})
     request.add_unredirected_header("x-goog-api-key", key)
+    with urlopen(request, timeout=20) as response:
+        interaction = json.load(response)
+    return "\n".join(content["text"] for step in interaction.get("steps", [])
+                     if step.get("type") == "model_output" for content in step.get("content", [])
+                     if content.get("type") == "text").strip()
+
+
+def gemini_cloud_description(project, model, product):
+    import google.auth
+    from google.auth.exceptions import GoogleAuthError
+    from google.auth.transport.requests import AuthorizedSession
+    from requests.exceptions import RequestException
+
+    url = (f"https://aiplatform.googleapis.com/v1/projects/{project}/locations/global/"
+           f"publishers/google/models/{model}:generateContent")
+    body = {
+        "systemInstruction": {"parts": [{"text": DESCRIPTION_INSTRUCTION}]},
+        "contents": [{"role": "user", "parts": [{"text": product}]}],
+        "generationConfig": {
+            "maxOutputTokens": DESCRIPTION_TOKEN_LIMIT,
+            "thinkingConfig": {"thinkingLevel": "MINIMAL"},
+        },
+    }
     try:
-        with urlopen(request, timeout=20) as response:
-            interaction = json.load(response)
-        text = "\n".join(content["text"] for step in interaction.get("steps", [])
-                         if step.get("type") == "model_output" for content in step.get("content", [])
-                         if content.get("type") == "text").strip()
-        if text:
-            return text[:800]
-    except (OSError, URLError, ValueError, KeyError, TypeError, AttributeError):
-        pass
-    raise Problem(502, "商品説明を生成できませんでした。少し待ってから再試行できます。")
+        credentials, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
+        with AuthorizedSession(credentials, refresh_timeout=5) as session:
+            response = session.post(url, json=body, timeout=15, allow_redirects=False)
+            response.raise_for_status()
+            candidates = response.json().get("candidates", [])
+    except (GoogleAuthError, RequestException) as exc:
+        logging.warning("Gemini Cloud request failed (%s)", type(exc).__name__)
+        return ""
+    if not candidates:
+        return ""
+    parts = candidates[0].get("content", {}).get("parts", [])
+    return "\n".join(part["text"] for part in parts if "text" in part and not part.get("thought")).strip()
 
 
 LIST_QUERY = """SELECT l.id, l.seller_id, l.title, l.description, l.category, l.condition, l.price,

@@ -40,7 +40,7 @@ class MarketplaceTest(unittest.TestCase):
             temp = tempfile.TemporaryDirectory()
             self.addCleanup(temp.cleanup)
             self.enter_patch(patch.object(market, "DB", Path(temp.name) / "test.sqlite3"))
-        self.enter_patch(patch.dict(os.environ, {"DATABASE_URL": test_dsn}))
+        self.enter_patch(patch.dict(os.environ, {"DATABASE_URL": test_dsn, "GEMINI_GOOGLE_CLOUD_PROJECT": ""}))
         market.init_db()
         self.server = market.ThreadingHTTPServer(("127.0.0.1", 0), market.Handler)
         self.addCleanup(self.server.server_close)
@@ -110,6 +110,14 @@ class MarketplaceTest(unittest.TestCase):
             result = self.call(client, "description", {**payload, "title": "カメラ", "password": "do not send"})
             self.assertEqual(result, (200, {"description": "説明文の下書き"}))
             self.assertNotIn("do not send", call.call_args.args[0].data.decode())
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "", "GEMINI_GOOGLE_CLOUD_PROJECT": "demo-project",
+                                     "GEMINI_MODEL": "gemini-3.1-flash-lite"}), \
+                patch.object(market, "gemini_cloud_description", return_value="説明文の下書き") as call:
+            result = self.call(client, "description", {**payload, "title": "カメラ", "password": "do not send"})
+            self.assertEqual(result, (200, {"description": "説明文の下書き"}))
+            project, model, product = call.call_args.args
+            self.assertEqual((project, model), ("demo-project", "gemini-3.1-flash-lite"))
+            self.assertEqual(json.loads(product), {"商品名": "カメラ", "カテゴリ": "家電", "状態": "良好"})
 
     def test_seed_and_login_name_limit(self):
         market.init_db()
