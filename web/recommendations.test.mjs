@@ -1,0 +1,39 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { matchWant, suggestWants } from './recommendations.mjs';
+
+const camera = { id: 1, title: 'フィルムカメラ入門セット', description: '街のスナップ写真に', category: '家電', price: 9800 };
+const cameraWant = { id: 10, title: 'フィルムカメラで街の写真を撮りたい', budget: 12000, category: '家電' };
+
+test('buyers see relevant, available listings within their budget', () => {
+  const results = matchWant([
+    camera,
+    { ...camera, id: 2, price: 13000 },
+    { ...camera, id: 3, sold: true },
+    { ...camera, id: 4, want_id: cameraWant.id },
+    { ...camera, id: 5, category: '暮らし' },
+  ], cameraWant);
+
+  assert.deepEqual(results.map(({ item }) => item.id), [1]);
+  assert.match(results[0].reason, /予算内/);
+});
+
+test('sellers see matching open requests and can offer at the budget boundary', () => {
+  const results = suggestWants([
+    { ...cameraWant, id: 11, budget: 9799 },
+    { ...cameraWant, id: 12, mine: true },
+    { ...cameraWant, id: 13, closed: true },
+    { ...cameraWant, id: 14, category: '暮らし' },
+    { ...cameraWant, id: 15, title: '丈夫な電子レンジが欲しい' },
+    { ...cameraWant, id: 16, budget: 9800 },
+    { ...cameraWant, id: 17, category: '' },
+  ], camera);
+
+  assert.deepEqual(results.map(want => want.id), [17, 16]);
+});
+
+test('suggestions wait for a product name and valid price', () => {
+  for (const fields of [{ title: ' ' }, { price: '' }, { price: '9800.5' }]) {
+    assert.deepEqual(suggestWants([cameraWant], { ...camera, ...fields }), []);
+  }
+});

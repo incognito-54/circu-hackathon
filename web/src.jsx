@@ -1,11 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { matchWant, similarListings } from './recommendations.mjs';
+import { matchWant, similarListings, suggestWants } from './recommendations.mjs';
+import { featuredPhoto, findProductPhoto } from './product-photos.mjs';
 import heroPhoto from './assets/circu-market.webp';
 import './style.css';
 
 const yen = new Intl.NumberFormat('ja-JP', { style: 'currency', currency: 'JPY' });
-const icons = { ファッション: '◒', '本・ホビー': '▤', 家電: '◉', 暮らし: '◇' };
 const emptyWant = { title: '', category: '', budget: '' };
 
 async function api(path, data) {
@@ -33,11 +33,14 @@ function Auth({ mode, setMode, onAuth, busy }) {
   </form>;
 }
 
-function ListingForm({ categories, conditions, want, onSave, run, busy }) {
+function ListingForm({ categories, conditions, want, wants, onSave, run, busy }) {
   const [fields, setFields] = useState({
     title: '', description: '', category: want?.category || categories[0], condition: conditions[0], price: '',
   });
   const [priceGuide, setPriceGuide] = useState(null);
+  const [offerId, setOfferId] = useState('');
+  const suggestedWants = useMemo(() => want || !wants ? [] : suggestWants(wants, fields), [want, wants, fields]);
+  const offerUnavailable = offerId !== '' && !suggestedWants.some(entry => String(entry.id) === offerId);
   const change = event => {
     const { name, value } = event.target;
     setFields({ ...fields, [name]: value });
@@ -47,7 +50,7 @@ function ListingForm({ categories, conditions, want, onSave, run, busy }) {
   const { title, category, condition } = fields;
   return <form className="form" onSubmit={event => {
     event.preventDefault();
-    onSave({ ...fields, price: Number(fields.price) });
+    if (!busy && !offerUnavailable) onSave({ ...fields, price: Number(fields.price) }, want?.id ?? (Number(offerId) || null));
   }}>
     <h1>商品を出品する</h1>
     {want && <div className="guide offer-summary">
@@ -77,17 +80,43 @@ function ListingForm({ categories, conditions, want, onSave, run, busy }) {
     {priceGuide && <div className="guide"><strong>{yen.format(priceGuide.price)}</strong><p>合成データで学習した参考値です。実際の相場とは異なります。</p>
       <button type="button" className="secondary" onClick={() => setFields(current => ({ ...current, price: priceGuide.price }))}>価格欄に入れる</button>
     </div>}
-    <button disabled={busy}>出品する</button>
+    {!want && (suggestedWants.length > 0 || offerId !== '') && <div className="guide offer-picker">
+      <label>探しものに応える（任意）
+        <select value={offerId} onChange={event => setOfferId(event.target.value)} aria-describedby="offer-picker-help">
+          <option value="">通常の出品にする</option>
+          {offerUnavailable && <option value={offerId} disabled>選んだ探しものは現在の条件に合いません</option>}
+          {suggestedWants.map(entry => <option key={entry.id} value={entry.id}>
+            {entry.title}（{yen.format(entry.budget)}まで{entry.sample ? '・サンプル' : ''}）
+          </option>)}
+        </select>
+      </label>
+      <p id="offer-picker-help" className="meta">{offerUnavailable ?
+        '候補を選び直すか、通常の出品に切り替えてください。' :
+        '商品名や説明が近く、予算とカテゴリの条件に合う投稿です。選ぶと探しものにも出品が表示されます。'}</p>
+    </div>}
+    <button disabled={busy || offerUnavailable}>出品する</button>
   </form>;
+}
+
+function ProductPhoto({ item, eager = false, describe = false }) {
+  const photo = findProductPhoto(item);
+  return <div className="product-photo">
+    {photo ? <img src={photo.src} alt={describe ? photo.alt : ''} width="960" height="720"
+      decoding="async" loading={eager ? 'eager' : 'lazy'} /> :
+      <span className="photo-unavailable">写真の登録なし</span>}
+  </div>;
 }
 
 function ItemCard({ item, onOpen, reason }) {
   return <article className="card">
-    <div className={`card-image tone-${Object.keys(icons).indexOf(item.category)}`} aria-hidden="true">{icons[item.category]}</div>
+    <ProductPhoto item={item} />
     <div className="card-body">
       <p className="meta">{item.category} · {item.condition}</p>
       <h3><button className="title-button" onClick={onOpen}>{item.title}</button></h3>
-      <div className="price-row"><strong>{yen.format(item.price)}</strong><span>{item.sold ? '売り切れ' : item.segment}</span></div>
+      <div className="price-row">
+        <strong>{yen.format(item.price)}</strong>
+        <span className={item.sold ? 'sold-label' : undefined}>{item.sold ? '売り切れ' : item.segment}</span>
+      </div>
       {reason && <p className="match-reason">{reason}</p>}
     </div>
   </article>;
@@ -230,6 +259,8 @@ function App() {
 
   const matches = catalog.items.filter(item => (!filter || item.category === filter) &&
     `${item.title} ${item.description}`.toLowerCase().includes(term.trim().toLowerCase()));
+  const pictured = catalog.items.filter(entry => !entry.sold && findProductPhoto(entry));
+  const featured = pictured.find(entry => entry.title === 'フィルムカメラ入門セット') ?? pictured[0];
   const item = catalog.items.find(entry => entry.id === selected);
   const want = wants?.find(entry => entry.id === selected);
   const recommendations = useMemo(() => view === 'item' && item ? similarListings(catalog.items, item) : [],
@@ -240,13 +271,17 @@ function App() {
   }
 
   return <>
-    <header><nav aria-label="メインナビゲーション">
-      <button className="wordmark" onClick={() => navigate('catalog')}>Circu<span>.</span></button>
+    <header className="site-header"><nav aria-label="メインナビゲーション">
+      <div className="nav-browse">
+        <button className="wordmark" onClick={() => navigate('catalog')}>Circu<span>.</span></button>
+        <div className="nav-sections">
+          <button className="nav-link" aria-current={view === 'catalog' ? 'page' : undefined}
+            onClick={() => navigate('catalog')}>商品一覧</button>
+          <button className="nav-link" aria-current={view.startsWith('want') ? 'page' : undefined}
+            onClick={() => navigate('wants')}>探しものポスト</button>
+        </div>
+      </div>
       <div className="navigation">
-        <button className="nav-link" aria-current={view.startsWith('want') ? 'page' : undefined}
-          onClick={() => navigate('wants')}>
-          探しものポスト
-        </button>
         {user ? <>
           <button className="secondary" disabled={busy} onClick={() => run(async () => {
             const result = await api('purchases');
@@ -272,33 +307,58 @@ function App() {
       {view === 'catalog' && <>
         <section className="hero">
           <div className="hero-copy">
-            <h1>欲しいから、<br />はじまるフリマ。</h1>
-            <p>「こんなものが欲しい」を投稿して、持っている人とつながろう。</p>
+            <h1>欲しいものから、<br />はじまるフリマ。</h1>
+            <p>探しものに使い道と予算を書くと、条件に近い出品が見つかります。</p>
             <div className="hero-actions">
               <button onClick={() => navigate('want-form')}>探しものを書く</button>
-              <a href="#market-title">商品一覧へ <span aria-hidden="true">↓</span></a>
+              <a href="#market-title">出品を見る <span aria-hidden="true">↓</span></a>
             </div>
           </div>
-          <img className="hero-photo" src={heroPhoto} alt="" fetchPriority="high" />
+          <div className="hero-media">
+            {featured ? <button type="button" className="featured-product" onClick={() => openItem(featured)}
+              aria-label={`おすすめの出品、${featured.title}を見る`}>
+              <ProductPhoto item={featured} eager />
+              <span className="feature-info">
+                <span><strong>{featured.title}</strong><span>{yen.format(featured.price)}</span></span>
+                <span className="feature-arrow" aria-hidden="true">↗</span>
+              </span>
+            </button> : <div className="product-photo">
+              <img src={catalog.categories.length ? heroPhoto : featuredPhoto} alt="" fetchPriority="high" />
+            </div>}
+          </div>
+        </section>
+        <section className="catalog" aria-labelledby="market-title">
+          <div className="section-title catalog-title">
+            <div><h2 id="market-title">出品された商品</h2>
+              <span className="result-count" aria-live="polite">{catalog.categories.length ? `${matches.length}件` : '読み込み中…'}</span>
+            </div>
+            <label className="search">
+              <span className="visually-hidden">商品を検索</span>
+              <span className="search-icon" aria-hidden="true" />
+              <input type="search" placeholder="商品名・説明で検索" value={term}
+                onChange={event => setTerm(event.target.value)} />
+            </label>
+          </div>
+          <div className="filters" role="group" aria-label="カテゴリで絞る">{['', ...catalog.categories].map(option =>
+            <button key={option} aria-pressed={option === filter} onClick={() => setFilter(option)}>{option || 'すべて'}</button>)}</div>
+          {matches.length ? <div className="grid">{matches.map(entry =>
+            <ItemCard key={entry.id} item={entry} onOpen={() => openItem(entry)} />)}</div> :
+            !!catalog.categories.length && <div className="empty-state">
+              <p>条件に合う出品が見つかりません。</p>
+              {(term || filter) && <button type="button" className="secondary" onClick={() => {
+                setTerm('');
+                setFilter('');
+              }}>検索条件をクリア</button>}
+            </div>}
         </section>
         {!!wants?.some(entry => !entry.closed) && <section className="home-wants" aria-labelledby="home-want-title">
           <div className="section-title">
             <h2 id="home-want-title">募集中の探しもの</h2>
-            <button className="secondary" onClick={() => navigate('wants')}>すべて見る</button>
+            <button className="text-button" onClick={() => navigate('wants')}>すべて見る <span aria-hidden="true">↗</span></button>
           </div>
           <div className="wants-grid">{wants.filter(entry => !entry.closed).slice(0, 2).map(entry =>
             <WantCard key={entry.id} want={entry} onOpen={() => navigate('want', entry.id)} />)}</div>
         </section>}
-        <section aria-labelledby="market-title">
-          <div className="section-title"><h2 id="market-title">出品された商品</h2><span>{matches.length}件</span></div>
-          <label className="search">商品を検索<input type="search" placeholder="例：カメラ、コーヒー" value={term}
-            onChange={event => setTerm(event.target.value)} /></label>
-          <div className="filters" aria-label="カテゴリで絞る">{['', ...catalog.categories].map(option =>
-            <button key={option} aria-pressed={option === filter} onClick={() => setFilter(option)}>{option || 'すべて'}</button>)}</div>
-          {matches.length ? <div className="grid">{matches.map(entry =>
-            <ItemCard key={entry.id} item={entry} onOpen={() => openItem(entry)} />)}</div> :
-            <p className="meta">表示できる商品がありません。</p>}
-        </section>
       </>}
       {view === 'wants' && <>
         <section className="board-heading">
@@ -337,13 +397,21 @@ function App() {
           <button className="secondary" onClick={() => navigate('wants')}>探しものポストに戻る</button>
         </section>)}
       {view === 'item' && item && <>
-        <section className="form">
-          <button className="secondary back" onClick={() => navigate('catalog')}>← 商品一覧</button>
-          <h1>{item.title}</h1><p className="meta">{item.category} · {item.condition} · 出品者 {item.seller}</p>
-          <p className="description">{item.description}</p><strong className="total">{yen.format(item.price)}</strong>
-          {item.sold ? <p>売り切れ</p> : user?.id === item.seller_id ? <p>あなたの出品です。</p> :
-            user ? <button onClick={() => setView('checkout')}>購入手続きへ</button> :
-              <button onClick={() => authenticate('login', 'item', item.id)}>ログインして購入</button>}
+        <section className="item-page" aria-labelledby="item-title">
+          <button className="text-button back" onClick={() => navigate('catalog')}>← 商品一覧</button>
+          <div className="item-layout">
+            <ProductPhoto item={item} eager describe />
+            <div className="item-panel">
+              <p className="meta">{item.category} · {item.condition}</p>
+              <h1 id="item-title">{item.title}</h1>
+              <strong className="total">{yen.format(item.price)}</strong>
+              <p className="description">{item.description}</p>
+              <p className="item-seller">出品者 {item.seller}{findProductPhoto(item) && <span>デモ商品のイメージ画像</span>}</p>
+              {item.sold ? <p className="sold-label">売り切れ</p> : user?.id === item.seller_id ? <p>あなたの出品です。</p> :
+                user ? <button onClick={() => setView('checkout')}>購入手続きへ</button> :
+                  <button onClick={() => authenticate('login', 'item', item.id)}>ログインして購入</button>}
+            </div>
+          </div>
         </section>
         {!!recommendations.length && <section className="related" aria-labelledby="related-title">
           <h2 id="related-title">似ている商品</h2>
@@ -353,8 +421,11 @@ function App() {
         </section>}
       </>}
       {view === 'checkout' && item && <section className="form">
-        <button className="secondary back" onClick={() => setView('item')}>← 商品詳細</button>
-        <h1>購入内容を確認</h1><p>{item.title}</p><strong className="total">{yen.format(item.price)}</strong>
+        <button className="text-button back" onClick={() => setView('item')}>← 商品詳細</button>
+        <h1>購入内容を確認</h1>
+        <div className="checkout-item"><ProductPhoto item={item} eager />
+          <div><p>{item.title}</p><strong className="total">{yen.format(item.price)}</strong></div>
+        </div>
         <p className="meta">デモ購入です。請求や配送は発生しません。</p>
         <button disabled={busy} onClick={() => run(async () => {
           const order = await api('purchase', { id: item.id });
@@ -367,7 +438,7 @@ function App() {
       </section>}
       {view === 'purchases' && <section className="form"><h1>購入履歴</h1>
         {purchases.length ? <ul className="receipts">{purchases.map(entry => <li key={entry.id}>
-          <span>{entry.title}</span><strong>{yen.format(entry.price)}</strong>
+          <ProductPhoto item={entry} /><span>{entry.title}</span><strong>{yen.format(entry.price)}</strong>
         </li>)}</ul> : <p>購入履歴はまだありません。</p>}
       </section>}
       {(view === 'register' || view === 'login') && <Auth mode={view} setMode={navigate} busy={busy} onAuth={(mode, credentials) => {
@@ -380,11 +451,11 @@ function App() {
       {view === 'listing' && (selected && (!want || want.closed) ? <section className="form">
         <p>この探しものへの受付は終了しました。</p>
         <button className="secondary" onClick={() => navigate('wants')}>探しものポストに戻る</button>
-      </section> : <ListingForm key={selected ?? 'new'} {...catalog} want={selected ? want : null}
-        run={run} busy={busy} onSave={fields => run(async () => {
-          await api('listings', selected ? { ...fields, want_id: selected } : fields);
+      </section> : <ListingForm key={selected ?? 'new'} {...catalog} want={selected ? want : null} wants={wants}
+        run={run} busy={busy} onSave={(fields, requested) => run(async () => {
+          await api('listings', requested ? { ...fields, want_id: requested } : fields);
           await refresh();
-          navigate(selected ? 'want' : 'catalog', selected);
+          navigate(requested ? 'want' : 'catalog', requested);
           setFilter('');
           setTerm('');
           setMessage('商品を出品しました。');

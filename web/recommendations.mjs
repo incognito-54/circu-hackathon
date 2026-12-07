@@ -1,4 +1,5 @@
 const limit = 3;
+const minimumTextSimilarity = 0.08;
 
 function textFeatures(text) {
   const terms = new Set();
@@ -11,9 +12,9 @@ function textFeatures(text) {
   return terms;
 }
 
-// Learn term weights from the current catalog, then compare any text with each listing.
-function compareWithCatalog(items, query) {
-  const features = items.map(item => ({ item, terms: textFeatures(`${item.title} ${item.description}`) }));
+// Learn term weights from the current collection before comparing the query with it.
+function compareText(items, query, documentText) {
+  const features = items.map(item => ({ item, terms: textFeatures(documentText(item)) }));
   const documentFrequency = new Map();
   for (const { terms } of features) {
     for (const term of terms) {
@@ -34,9 +35,11 @@ function compareWithCatalog(items, query) {
   });
 }
 
+const listingText = item => `${item.title} ${item.description}`;
+
 export function similarListings(items, current) {
   if (!items.some(item => item.id === current.id)) return [];
-  return compareWithCatalog(items, `${current.title} ${current.description}`)
+  return compareText(items, listingText(current), listingText)
     .filter(({ item }) => item.id !== current.id && !item.sold)
     .map(({ item, textSimilarity }) => {
       const categorySimilarity = item.category === current.category ? 1 : 0;
@@ -49,14 +52,27 @@ export function similarListings(items, current) {
 }
 
 export function matchWant(items, want) {
-  return compareWithCatalog(items, want.title)
+  return compareText(items, want.title, listingText)
     .filter(({ item, textSimilarity }) => !item.sold && (want.id == null || item.want_id !== want.id) && item.price <= want.budget &&
-      (want.category ? item.category === want.category : textSimilarity >= 0.08))
+      (want.category ? item.category === want.category : textSimilarity >= minimumTextSimilarity))
     .sort((first, second) => second.textSimilarity - first.textSimilarity ||
       first.item.price - second.item.price || second.item.id - first.item.id)
     .slice(0, limit)
     .map(({ item, textSimilarity }) => ({
       item,
-      reason: textSimilarity >= 0.08 ? '商品名・説明が希望に近い' : '希望のカテゴリに一致',
+      reason: textSimilarity >= minimumTextSimilarity ? '商品名・説明が希望に近く、予算内' : '希望のカテゴリに一致し、予算内',
     }));
+}
+
+export function suggestWants(wants, listing) {
+  const price = Number(listing.price);
+  if (listing.title.trim().length < 2 || !Number.isInteger(price) || price < 100 || price > 1000000) return [];
+
+  const openWants = wants.filter(want => !want.closed && !want.mine);
+  return compareText(openWants, listingText(listing), want => want.title)
+    .filter(({ item: want, textSimilarity }) => textSimilarity >= minimumTextSimilarity && price <= want.budget &&
+      (!want.category || want.category === listing.category))
+    .sort((first, second) => second.textSimilarity - first.textSimilarity || second.item.id - first.item.id)
+    .slice(0, limit)
+    .map(({ item }) => item);
 }
