@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { similarListings } from './recommendations.mjs';
 import './style.css';
 
 const yen = new Intl.NumberFormat('ja-JP', { style: 'currency', currency: 'JPY' });
@@ -124,6 +125,13 @@ function App() {
   const matches = catalog.items.filter(item => (!filter || item.category === filter) &&
     `${item.title} ${item.description}`.toLowerCase().includes(term.trim().toLowerCase()));
   const item = catalog.items.find(entry => entry.id === selected);
+  const recommendations = useMemo(() => view === 'item' && item ? similarListings(catalog.items, item) : [],
+    [catalog.items, item, view]);
+
+  function openItem(entry) {
+    navigate('item');
+    setSelected(entry.id);
+  }
 
   return <>
     <header><nav aria-label="メインナビゲーション">
@@ -158,20 +166,30 @@ function App() {
           <div className="section-title"><h2 id="market-title">出品された商品</h2><span>{matches.length}件</span></div>
           <div className="filters" aria-label="カテゴリで絞る">{['', ...catalog.categories].map(option =>
             <button key={option} aria-pressed={option === filter} onClick={() => setFilter(option)}>{option || 'すべて'}</button>)}</div>
-          {matches.length ? <div className="grid">{matches.map(entry => <ItemCard key={entry.id} item={entry} onOpen={() => {
-            navigate('item');
-            setSelected(entry.id);
-          }} />)}</div> : <p className="meta">表示できる商品がありません。</p>}
+          {matches.length ? <div className="grid">{matches.map(entry =>
+            <ItemCard key={entry.id} item={entry} onOpen={() => openItem(entry)} />)}</div> :
+            <p className="meta">表示できる商品がありません。</p>}
         </section>
       </>}
-      {view === 'item' && item && <section className="form">
-        <button className="secondary back" onClick={() => navigate('catalog')}>← 商品一覧</button>
-        <h1>{item.title}</h1><p className="meta">{item.category} · {item.condition} · 出品者 {item.seller}</p>
-        <p className="description">{item.description}</p><strong className="total">{yen.format(item.price)}</strong>
-        {item.sold ? <p>売り切れ</p> : user?.id === item.seller_id ? <p>あなたの出品です。</p> :
-          user ? <button onClick={() => setView('checkout')}>購入手続きへ</button> :
-            <button onClick={() => authenticate('login', 'item', item.id)}>ログインして購入</button>}
-      </section>}
+      {view === 'item' && item && <>
+        <section className="form">
+          <button className="secondary back" onClick={() => navigate('catalog')}>← 商品一覧</button>
+          <h1>{item.title}</h1><p className="meta">{item.category} · {item.condition} · 出品者 {item.seller}</p>
+          <p className="description">{item.description}</p><strong className="total">{yen.format(item.price)}</strong>
+          {item.sold ? <p>売り切れ</p> : user?.id === item.seller_id ? <p>あなたの出品です。</p> :
+            user ? <button onClick={() => setView('checkout')}>購入手続きへ</button> :
+              <button onClick={() => authenticate('login', 'item', item.id)}>ログインして購入</button>}
+        </section>
+        {!!recommendations.length && <section className="related" aria-labelledby="related-title">
+          <h2 id="related-title">似ている商品</h2>
+          <p className="meta">商品名・説明・カテゴリ・価格から近い出品を表示します。</p>
+          <div className="grid">{recommendations.map(entry =>
+            <ItemCard key={entry.id} item={entry} onOpen={() => {
+              openItem(entry);
+              window.scrollTo(0, 0);
+            }} />)}</div>
+        </section>}
+      </>}
       {view === 'checkout' && item && <section className="form">
         <button className="secondary back" onClick={() => setView('item')}>← 商品詳細</button>
         <h1>購入内容を確認</h1><p>{item.title}</p><strong className="total">{yen.format(item.price)}</strong>
