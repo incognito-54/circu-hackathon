@@ -38,6 +38,10 @@ ITEMS = [
     ("陶器のコーヒードリッパー", "1〜2杯用。色は深緑です。", "暮らし", "新品同様", 2500),
     ("週末の写真集 3冊セット", "風景写真を中心に集めた3冊。表紙に少し折れがあります。", "本・ホビー", "使用感あり", 1800),
 ]
+SAMPLE_WANTS = [
+    ("photo", "フィルムカメラで街の写真を撮りたい", "家電", 12000),
+    ("coffee", "家でハンドドリップのコーヒーを淹れたい", "暮らし", 3500),
+]
 
 
 class Problem(Exception):
@@ -115,6 +119,19 @@ def init_db():
                 CHECK(buyer_id IS NULL OR buyer_id != seller_id)
             )
         """)
+        db.execute(f"""
+            CREATE TABLE IF NOT EXISTS wants (
+                id {id_type} PRIMARY KEY, requester_id {reference_type} NOT NULL REFERENCES users(id),
+                title TEXT NOT NULL, category TEXT NOT NULL, budget INTEGER NOT NULL CHECK(budget > 0),
+                closed_at BIGINT, sample_key TEXT UNIQUE
+            )
+        """)
+        db.execute(f"""
+            CREATE TABLE IF NOT EXISTS want_offers (
+                listing_id {reference_type} PRIMARY KEY REFERENCES listings(id),
+                want_id {reference_type} NOT NULL REFERENCES wants(id)
+            )
+        """)
         db.execute("""
             CREATE TABLE IF NOT EXISTS rate_limits (
                 scope TEXT NOT NULL, subject TEXT NOT NULL, expires BIGINT NOT NULL, uses INTEGER NOT NULL,
@@ -127,6 +144,10 @@ def init_db():
         if seeded:
             db.executemany("""INSERT INTO listings(seller_id, title, description, category, condition, price)
                 VALUES (?, ?, ?, ?, ?, ?)""", [(seeded["id"], *item) for item in ITEMS])
+        demo = seeded or db.execute("SELECT id FROM users WHERE name = ?", ("デモ出品者",)).fetchone()
+        db.executemany("""INSERT INTO wants(sample_key, title, category, budget, requester_id)
+            VALUES (?, ?, ?, ?, ?) ON CONFLICT (sample_key) DO NOTHING""",
+            [(*want, demo["id"]) for want in SAMPLE_WANTS])
 
 
 def enforce_limits(*limits):
@@ -161,6 +182,33 @@ def product_fields(data):
     if not isinstance(condition, str) or condition not in CONDITIONS:
         raise Problem(400, "商品の状態を選んでください。")
     return category, condition
+
+
+def amount(data, key, label):
+    value = data.get(key)
+    if type(value) is not int or not 100 <= value <= 1_000_000:
+        raise Problem(400, f"{label}は100〜1,000,000円の整数で入力してください。")
+    return value
+
+
+def want_id(value):
+    if type(value) is not int or not 0 < value < 2**63:
+        raise Problem(400, "探しものが指定されていません。")
+    return value
+
+
+def check_offer(db, requested, seller, category, price):
+    lock = " FOR UPDATE" if isinstance(db, PostgresDatabase) else ""
+    if not lock:
+        db.execute("BEGIN IMMEDIATE")
+    want = db.execute(f"""SELECT requester_id, category, budget FROM wants
+        WHERE id = ? AND closed_at IS NULL{lock}""", (requested,)).fetchone()
+    if not want or want["requester_id"] == seller:
+        raise Problem(409, "この探しものには出品できません。")
+    if want["category"] and category != want["category"]:
+        raise Problem(400, "探しものと同じカテゴリを選んでください。")
+    if price > want["budget"]:
+        raise Problem(400, "探しものの予算内で価格を設定してください。")
 
 
 def password_hash(password, salt):
@@ -248,8 +296,9 @@ def gemini_cloud_description(project, model, product):
 
 
 LIST_QUERY = """SELECT l.id, l.seller_id, l.title, l.description, l.category, l.condition, l.price,
-               CAST(l.buyer_id IS NOT NULL AS INTEGER) AS sold, u.name AS seller
-               FROM listings l JOIN users u ON u.id = l.seller_id"""
+               CAST(l.buyer_id IS NOT NULL AS INTEGER) AS sold, u.name AS seller, o.want_id
+               FROM listings l JOIN users u ON u.id = l.seller_id
+               LEFT JOIN want_offers o ON o.listing_id = l.id"""
 
 
 def cookie_header(token, ttl):
@@ -342,6 +391,16 @@ class Handler(BaseHTTPRequestHandler):
                 for item in items:
                     item["segment"] = cluster(item["price"], item["condition"])
                 return 200, {"items": items, "categories": list(CATEGORIES), "conditions": list(CONDITIONS)}, None
+            if path == "/api/wants":
+                viewer = user["id"] if user else 0
+                rows = db.execute("""SELECT id, title, category, budget,
+                    closed_at IS NOT NULL AS closed, sample_key IS NOT NULL AS sample,
+                    requester_id = ? AS mine FROM wants
+                    WHERE closed_at IS NULL OR requester_id = ?
+                    ORDER BY closed ASC, sample ASC, id DESC""", (viewer, viewer))
+                wants = [dict(row, closed=bool(row["closed"]), sample=bool(row["sample"]), mine=bool(row["mine"]))
+                         for row in rows]
+                return 200, {"wants": wants}, None
             if path == "/api/purchases" and user:
                 rows = db.execute(f"{LIST_QUERY} WHERE l.buyer_id = ? ORDER BY l.purchased_at DESC", (user["id"],))
                 return 200, {"items": [dict(row) for row in rows]}, None
@@ -374,6 +433,26 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/estimate":
                 category, condition = product_fields(data)
                 return 200, {"price": estimate(category, condition), "metrics": METRICS}, None
+            if path in ("/api/wants", "/api/wants/close"):
+                if not user:
+                    raise Problem(401, "ログインしてください。")
+                if path.endswith("/close"):
+                    requested = want_id(data.get("id"))
+                    closed = db.execute("""UPDATE wants SET closed_at = COALESCE(closed_at, ?)
+                        WHERE id = ? AND requester_id = ? RETURNING id""",
+                        (int(time.time()), requested, user["id"])).fetchone()
+                    if not closed:
+                        raise Problem(404, "探しものが見つかりません。")
+                    return 200, {"id": closed["id"]}, None
+                title = field(data, "title", 3, 100, "探しもの")
+                category = data.get("category", "")
+                if not isinstance(category, str) or (category and category not in CATEGORIES):
+                    raise Problem(400, "カテゴリを確認してください。")
+                budget = amount(data, "budget", "予算")
+                enforce_limits(("want", str(user["id"]), TTL, 10))
+                created = db.execute("""INSERT INTO wants(requester_id, title, category, budget)
+                    VALUES (?, ?, ?, ?) RETURNING id""", (user["id"], title, category, budget)).fetchone()
+                return 201, {"id": created["id"]}, None
             if path in ("/api/listings", "/api/purchase", "/api/description"):
                 if not user:
                     raise Problem(401, "ログインしてください。")
@@ -381,23 +460,35 @@ class Handler(BaseHTTPRequestHandler):
                     item_id = data.get("id")
                     if type(item_id) is not int or not 0 < item_id < 2**63:
                         raise Problem(400, "商品が指定されていません。")
+                    now = int(time.time())
                     changed = db.execute("""UPDATE listings SET buyer_id = ?, purchased_at = ?
                         WHERE id = ? AND buyer_id IS NULL AND seller_id != ?""",
-                        (user["id"], int(time.time()), item_id, user["id"]))
+                        (user["id"], now, item_id, user["id"]))
                     if not changed.rowcount:
                         raise Problem(409, "この商品は購入できません。販売状況を確認してください。")
-                    return 200, {"purchased": item_id}, None
+                    closed = db.execute("""UPDATE wants SET closed_at = ? WHERE requester_id = ?
+                        AND closed_at IS NULL AND id = (SELECT want_id FROM want_offers WHERE listing_id = ?)
+                        RETURNING id""", (now, user["id"], item_id)).fetchone()
+                    result = {"purchased": item_id}
+                    if closed:
+                        result["closed_want_id"] = closed["id"]
+                    return 200, result, None
                 category, condition = product_fields(data)
                 title = field(data, "title", 2, 80, "商品名")
                 if path == "/api/description":
                     return 200, {"description": gemini_description(title, category, condition, user["id"])}, None
                 description = field(data, "description", 1, 800, "説明")
-                price = data.get("price")
-                if type(price) is not int or not 100 <= price <= 1_000_000:
-                    raise Problem(400, "価格は100〜1,000,000円の整数で入力してください。")
+                price = amount(data, "price", "価格")
+                requested = data.get("want_id")
+                if requested is not None:
+                    requested = want_id(requested)
+                    check_offer(db, requested, user["id"], category, price)
                 item = db.execute("""INSERT INTO listings(seller_id, title, description, category, condition, price)
                     VALUES (?, ?, ?, ?, ?, ?) RETURNING id""",
                     (user["id"], title, description, category, condition, price)).fetchone()
+                if requested is not None:
+                    db.execute("INSERT INTO want_offers(listing_id, want_id) VALUES (?, ?)",
+                               (item["id"], requested))
                 return 201, {"id": item["id"]}, None
         if path == "/api/purchases":
             raise Problem(401, "ログインしてください。")

@@ -122,6 +122,9 @@ class MarketplaceTest(unittest.TestCase):
     def test_seed_and_login_name_limit(self):
         market.init_db()
         self.assertEqual(len(self.call(self.guest, "catalog")[1]["items"]), 4)
+        samples = self.call(self.guest, "wants")[1]["wants"]
+        self.assertEqual(len(samples), 2)
+        self.assertTrue(all(entry["sample"] for entry in samples))
         client = self.register("CaseSensitive")
         same_name = {"name": "casesensitive", "password": "synthetic-password"}
         self.assertEqual(self.call(client, "register", same_name)[0], 409)
@@ -132,6 +135,50 @@ class MarketplaceTest(unittest.TestCase):
             for _ in range(10):
                 market.enforce_limits(("auth", market.session_digest("limited"), 60, 10))
             self.assertEqual(self.call(client, "login", {**same_name, "name": "LIMITED"})[0], 429)
+
+    def test_want_offer_and_purchase(self):
+        buyer = self.register("探しものの投稿者")
+        seller = self.register("探しものの出品者")
+        request = {"title": "コーヒーを家で淹れたい", "category": "暮らし", "budget": 3000}
+        self.assertEqual(self.call(self.guest, "wants", request)[0], 401)
+        self.assertEqual(self.call(buyer, "wants", {**request, "budget": 0})[0], 400)
+        status, result = self.call(buyer, "wants", request)
+        self.assertEqual(status, 201)
+        want = result["id"]
+
+        public_request = next(entry for entry in self.call(self.guest, "wants")[1]["wants"]
+                              if entry["id"] == want)
+        self.assertFalse(public_request["mine"])
+        self.assertNotIn("requester_id", public_request)
+        self.assertEqual(self.call(seller, "wants/close", {"id": want})[0], 404)
+
+        offer = {"title": "コーヒーサーバー", "description": "試験用の出品です。", "category": "暮らし",
+                 "condition": "良好", "price": 2500, "want_id": want}
+        self.assertEqual(self.call(buyer, "listings", offer)[0], 409)
+        self.assertEqual(self.call(seller, "listings", {**offer, "price": 3500})[0], 400)
+        self.assertEqual(self.call(seller, "listings", {**offer, "category": "家電"})[0], 400)
+        status, created = self.call(seller, "listings", offer)
+        self.assertEqual(status, 201)
+        listing = next(entry for entry in self.call(self.guest, "catalog")[1]["items"]
+                       if entry["id"] == created["id"])
+        self.assertEqual(listing["want_id"], want)
+
+        self.assertEqual(self.call(buyer, "purchase", {"id": created["id"]}),
+                         (200, {"purchased": created["id"], "closed_want_id": want}))
+        self.assertEqual(self.call(buyer, "purchases")[1]["items"][0]["id"], created["id"])
+        own_request = next(entry for entry in self.call(buyer, "wants")[1]["wants"] if entry["id"] == want)
+        self.assertTrue(own_request["closed"])
+        self.assertTrue(own_request["mine"])
+        self.assertFalse(any(entry["id"] == want for entry in self.call(self.guest, "wants")[1]["wants"]))
+        self.assertEqual(self.call(seller, "listings", offer)[0], 409)
+
+    def test_want_can_be_closed_by_its_owner(self):
+        buyer = self.register("探しものを閉じるユーザー")
+        request = {"title": "A4が入るバッグを探したい", "budget": 5000}
+        status, result = self.call(buyer, "wants", request)
+        self.assertEqual(status, 201)
+        for _ in range(2):
+            self.assertEqual(self.call(buyer, "wants/close", result), (200, result))
 
 
 if __name__ == "__main__":

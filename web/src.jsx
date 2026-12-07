@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { similarListings } from './recommendations.mjs';
+import { matchWant, similarListings } from './recommendations.mjs';
+import heroPhoto from './assets/circu-market.webp';
 import './style.css';
 
 const yen = new Intl.NumberFormat('ja-JP', { style: 'currency', currency: 'JPY' });
 const icons = { ファッション: '◒', '本・ホビー': '▤', 家電: '◉', 暮らし: '◇' };
+const emptyWant = { title: '', category: '', budget: '' };
 
 async function api(path, data) {
   const response = await fetch(`/api/${path}`, data === undefined ? {} : {
@@ -31,8 +33,10 @@ function Auth({ mode, setMode, onAuth, busy }) {
   </form>;
 }
 
-function ListingForm({ categories, conditions, onSave, run, busy }) {
-  const [fields, setFields] = useState({ title: '', description: '', category: categories[0], condition: conditions[0], price: '' });
+function ListingForm({ categories, conditions, want, onSave, run, busy }) {
+  const [fields, setFields] = useState({
+    title: '', description: '', category: want?.category || categories[0], condition: conditions[0], price: '',
+  });
   const [priceGuide, setPriceGuide] = useState(null);
   const change = event => {
     const { name, value } = event.target;
@@ -46,9 +50,13 @@ function ListingForm({ categories, conditions, onSave, run, busy }) {
     onSave({ ...fields, price: Number(fields.price) });
   }}>
     <h1>商品を出品する</h1>
+    {want && <div className="guide offer-summary">
+      <strong>{want.title}</strong>
+      <p>この探しものへの出品 · 予算 {yen.format(want.budget)} まで</p>
+    </div>}
     <label>商品名<input name="title" value={title} onChange={change} required minLength={2} maxLength={80} /></label>
     <div className="columns">
-      <label>カテゴリ<select name="category" value={category} onChange={change}>
+      <label>カテゴリ<select name="category" value={category} onChange={change} disabled={!!want?.category}>
         {categories.map(option => <option key={option}>{option}</option>)}
       </select></label>
       <label>商品の状態<select name="condition" value={condition} onChange={change}>
@@ -61,7 +69,8 @@ function ListingForm({ categories, conditions, onSave, run, busy }) {
       setFields(current => ({ ...current, description: result.description }));
     })}>Geminiで説明の下書きを作る</button>
     <p className="meta">下書きの生成には、商品名・カテゴリ・状態をGeminiに送ります。</p>
-    <label>価格（円）<input type="number" name="price" value={fields.price} onChange={change} required min="100" max="1000000" /></label>
+    <label>価格（円）<input type="number" name="price" value={fields.price} onChange={change} required
+      min="100" max={want?.budget ?? 1000000} /></label>
     <button type="button" className="secondary" disabled={busy} onClick={() => run(async () => {
       setPriceGuide(await api('estimate', { category, condition }));
     })}>デモ価格を推定する</button>
@@ -72,30 +81,126 @@ function ListingForm({ categories, conditions, onSave, run, busy }) {
   </form>;
 }
 
-function ItemCard({ item, onOpen }) {
+function ItemCard({ item, onOpen, reason }) {
   return <article className="card">
     <div className={`card-image tone-${Object.keys(icons).indexOf(item.category)}`} aria-hidden="true">{icons[item.category]}</div>
     <div className="card-body">
       <p className="meta">{item.category} · {item.condition}</p>
       <h3><button className="title-button" onClick={onOpen}>{item.title}</button></h3>
       <div className="price-row"><strong>{yen.format(item.price)}</strong><span>{item.sold ? '売り切れ' : item.segment}</span></div>
+      {reason && <p className="match-reason">{reason}</p>}
     </div>
   </article>;
 }
 
+function WantCard({ want, onOpen }) {
+  return <article className="want-card">
+    <div className="want-meta">
+      <span>{want.category || 'カテゴリ指定なし'}</span>
+      {want.sample ? <span>サンプル</span> : want.mine && <span>あなたの投稿</span>}
+    </div>
+    <h3><button className="title-button" onClick={onOpen}>{want.title}</button></h3>
+    <div className="want-footer">
+      <span>予算 <strong>{yen.format(want.budget)}</strong> まで</span>
+      {want.closed && <span>受付終了</span>}
+    </div>
+  </article>;
+}
+
+function WantForm({ categories, draft, setDraft, items, openItem, onPost, user, busy, onBack }) {
+  const [preview, setPreview] = useState(null);
+  const matches = useMemo(() => preview ? matchWant(items, preview) : [], [items, preview]);
+  function change(event) {
+    const { name, value } = event.target;
+    setDraft(current => ({ ...current, [name]: value }));
+    setPreview(null);
+  }
+
+  return <>
+    <form className="form" onSubmit={event => {
+      event.preventDefault();
+      const request = { ...draft, title: draft.title.trim(), budget: Number(draft.budget) };
+      if (event.nativeEvent.submitter?.value === 'post') onPost(request);
+      else setPreview(request);
+    }}>
+      <button type="button" className="secondary back" onClick={onBack}>← 探しものポスト</button>
+      <h1>探しものを書く</h1>
+      <label>どんなものを探していますか？
+        <textarea name="title" value={draft.title} onChange={change} rows={3} minLength={3} maxLength={100} required
+          placeholder="例：家でコーヒーを淹れるための道具が欲しい" />
+      </label>
+      <div className="columns">
+        <label>予算の上限（円）
+          <input type="number" name="budget" value={draft.budget} onChange={change} min="100" max="1000000" required
+            placeholder="3500" />
+        </label>
+        <label>カテゴリ
+          <select name="category" value={draft.category} onChange={change}>
+            <option value="">指定なし</option>
+            {categories.map(category => <option key={category}>{category}</option>)}
+          </select>
+        </label>
+      </div>
+      <p className="meta">公開する場合は、住所や連絡先を含めないでください。</p>
+      <div className="form-actions">
+        <button type="submit" className="secondary" value="preview">候補を探す</button>
+        <button type="submit" value="post" disabled={busy}>{user ? '探しものを公開' : '登録・ログインして投稿'}</button>
+      </div>
+    </form>
+    {preview && <section className="related" aria-labelledby="preview-title" aria-live="polite">
+      <h2 id="preview-title">予算内で見つかった候補</h2>
+      {matches.length ? <div className="grid">{matches.map(({ item, reason }) =>
+        <ItemCard key={item.id} item={item} reason={reason} onOpen={() => openItem(item)} />)}</div> :
+        <p className="meta">いまは条件に合う出品が見つかりません。探しものを投稿すると、持っている人に希望が届きます。</p>}
+    </section>}
+  </>;
+}
+
+function WantDetail({ want, items, openItem, onPostOffer, onClose, onBack, busy }) {
+  const offers = items.filter(item => item.want_id === want.id);
+  const matches = useMemo(() => want.closed ? [] : matchWant(items, want), [items, want]);
+  return <>
+    <section className="form want-detail">
+      <button type="button" className="secondary back" onClick={onBack}>← 探しものポスト</button>
+      <div className="want-meta">
+        <span>{want.category || 'カテゴリ指定なし'}</span>
+        {want.sample && <span>サンプル</span>}
+      </div>
+      <h1>{want.title}</h1>
+      <p>予算 <strong className="total">{yen.format(want.budget)}</strong> まで</p>
+      {want.closed ? <p className="closed-note">受付を終了しました</p> : want.mine ?
+        <button type="button" className="secondary back" onClick={onClose} disabled={busy}>受付を終了する</button> :
+        <button type="button" onClick={onPostOffer} disabled={busy}>この探しものに出品する</button>}
+    </section>
+    {!!offers.length && <section className="related" aria-labelledby="offer-title">
+      <h2 id="offer-title">この探しものへの出品</h2>
+      <div className="grid">{offers.map(item => <ItemCard key={item.id} item={item} onOpen={() => openItem(item)} />)}</div>
+    </section>}
+    {!want.closed && <section className="related" aria-labelledby="want-match-title">
+      <h2 id="want-match-title">{offers.length ? 'ほかに条件の近い商品' : '条件の近い商品'}</h2>
+      {matches.length ? <div className="grid">{matches.map(({ item, reason }) =>
+        <ItemCard key={item.id} item={item} reason={reason} onOpen={() => openItem(item)} />)}</div> :
+        <p className="meta">いまは条件に合う別の出品が見つかりません。</p>}
+    </section>}
+  </>;
+}
+
 function App() {
   const [catalog, setCatalog] = useState({ items: [], categories: [], conditions: [] });
+  const [wants, setWants] = useState(null);
+  const [wantDraft, setWantDraft] = useState(emptyWant);
   const [user, setUser] = useState(null);
   const [view, setView] = useState('catalog');
   const [filter, setFilter] = useState('');
   const [term, setTerm] = useState('');
   const [selected, setSelected] = useState(null);
-  const [afterAuth, setAfterAuth] = useState({ view: 'catalog', item: null });
+  const [afterAuth, setAfterAuth] = useState({ view: 'catalog', id: null });
   const [purchases, setPurchases] = useState([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
-  const refresh = async () => setCatalog(await api('catalog'));
+  const refreshWants = async () => setWants((await api('wants')).wants);
+  const refresh = () => Promise.all([api('catalog').then(setCatalog), refreshWants()]);
 
   useEffect(() => {
     Promise.all([refresh(), api('me').then(result => setUser(result.user))]).catch(err => setError(err.message));
@@ -110,33 +215,38 @@ function App() {
     finally { setBusy(false); }
   }
 
-  function navigate(next) {
+  function navigate(next, id = null) {
     setView(next);
-    setSelected(null);
+    setSelected(id);
     setError('');
     setMessage('');
+    window.scrollTo(0, 0);
   }
 
-  function authenticate(mode, next, itemId = null) {
-    setAfterAuth({ view: next, item: itemId });
+  function authenticate(mode, next, id = null) {
+    setAfterAuth({ view: next, id });
     navigate(mode);
   }
 
   const matches = catalog.items.filter(item => (!filter || item.category === filter) &&
     `${item.title} ${item.description}`.toLowerCase().includes(term.trim().toLowerCase()));
   const item = catalog.items.find(entry => entry.id === selected);
+  const want = wants?.find(entry => entry.id === selected);
   const recommendations = useMemo(() => view === 'item' && item ? similarListings(catalog.items, item) : [],
     [catalog.items, item, view]);
 
   function openItem(entry) {
-    navigate('item');
-    setSelected(entry.id);
+    navigate('item', entry.id);
   }
 
   return <>
     <header><nav aria-label="メインナビゲーション">
       <button className="wordmark" onClick={() => navigate('catalog')}>Circu<span>.</span></button>
       <div className="navigation">
+        <button className="nav-link" aria-current={view.startsWith('want') ? 'page' : undefined}
+          onClick={() => navigate('wants')}>
+          探しものポスト
+        </button>
         {user ? <>
           <button className="secondary" disabled={busy} onClick={() => run(async () => {
             const result = await api('purchases');
@@ -146,7 +256,10 @@ function App() {
           <button className="secondary" disabled={busy} onClick={() => run(async () => {
             await api('logout', {});
             setUser(null);
+            setWantDraft(emptyWant);
+            setWants(current => current?.filter(entry => !entry.closed).map(entry => ({ ...entry, mine: false })) ?? null);
             navigate('catalog');
+            await refreshWants();
           })}>ログアウト</button>
         </> : <button className="secondary" onClick={() => authenticate('login', 'catalog')}>ログイン</button>}
         <button onClick={() => user ? navigate('listing') : authenticate('register', 'listing')}
@@ -158,12 +271,28 @@ function App() {
       {message && <div className="notice" role="status">{message}</div>}
       {view === 'catalog' && <>
         <section className="hero">
-          <h1>使わなくなったものを、<br />次の人へ。</h1>
-          <label className="search">商品を検索<input type="search" placeholder="例：カメラ、コーヒー" value={term}
-            onChange={event => setTerm(event.target.value)} /></label>
+          <div className="hero-copy">
+            <h1>欲しいから、<br />はじまるフリマ。</h1>
+            <p>「こんなものが欲しい」を投稿して、持っている人とつながろう。</p>
+            <div className="hero-actions">
+              <button onClick={() => navigate('want-form')}>探しものを書く</button>
+              <a href="#market-title">商品一覧へ <span aria-hidden="true">↓</span></a>
+            </div>
+          </div>
+          <img className="hero-photo" src={heroPhoto} alt="" fetchPriority="high" />
         </section>
+        {!!wants?.some(entry => !entry.closed) && <section className="home-wants" aria-labelledby="home-want-title">
+          <div className="section-title">
+            <h2 id="home-want-title">募集中の探しもの</h2>
+            <button className="secondary" onClick={() => navigate('wants')}>すべて見る</button>
+          </div>
+          <div className="wants-grid">{wants.filter(entry => !entry.closed).slice(0, 2).map(entry =>
+            <WantCard key={entry.id} want={entry} onOpen={() => navigate('want', entry.id)} />)}</div>
+        </section>}
         <section aria-labelledby="market-title">
           <div className="section-title"><h2 id="market-title">出品された商品</h2><span>{matches.length}件</span></div>
+          <label className="search">商品を検索<input type="search" placeholder="例：カメラ、コーヒー" value={term}
+            onChange={event => setTerm(event.target.value)} /></label>
           <div className="filters" aria-label="カテゴリで絞る">{['', ...catalog.categories].map(option =>
             <button key={option} aria-pressed={option === filter} onClick={() => setFilter(option)}>{option || 'すべて'}</button>)}</div>
           {matches.length ? <div className="grid">{matches.map(entry =>
@@ -171,6 +300,42 @@ function App() {
             <p className="meta">表示できる商品がありません。</p>}
         </section>
       </>}
+      {view === 'wants' && <>
+        <section className="board-heading">
+          <div>
+            <h1>探しものポスト</h1>
+            <p>近い出品を探したり、手元にあるものを探している人に届けたりできます。</p>
+          </div>
+          <button onClick={() => navigate('want-form')}>探しものを書く</button>
+        </section>
+        {wants?.length ? <div className="wants-grid">{wants.map(entry =>
+          <WantCard key={entry.id} want={entry} onOpen={() => navigate('want', entry.id)} />)}</div> :
+          <p className="meta">{wants ? 'まだ探しものがありません。' : '読み込み中…'}</p>}
+      </>}
+      {view === 'want-form' && <WantForm categories={catalog.categories} draft={wantDraft} setDraft={setWantDraft}
+        items={catalog.items} openItem={openItem} onBack={() => navigate('wants')} user={user} busy={busy}
+        onPost={fields => {
+          if (!user) return authenticate('register', 'want-form');
+          run(async () => {
+            const result = await api('wants', fields);
+            setWantDraft(emptyWant);
+            await refreshWants();
+            navigate('want', result.id);
+            setMessage('探しものを公開しました。');
+          });
+        }} />}
+      {view === 'want' && (want ? <WantDetail want={want} items={catalog.items} openItem={openItem}
+        busy={busy || !catalog.categories.length}
+        onBack={() => navigate('wants')}
+        onPostOffer={() => user ? navigate('listing', want.id) : authenticate('login', 'listing', want.id)}
+        onClose={() => run(async () => {
+          await api('wants/close', { id: want.id });
+          await refreshWants();
+          setMessage('受付を終了しました。');
+        })} /> : <section className="form">
+          <p>この探しものは受付を終了したか、表示できません。</p>
+          <button className="secondary" onClick={() => navigate('wants')}>探しものポストに戻る</button>
+        </section>)}
       {view === 'item' && item && <>
         <section className="form">
           <button className="secondary back" onClick={() => navigate('catalog')}>← 商品一覧</button>
@@ -184,10 +349,7 @@ function App() {
           <h2 id="related-title">似ている商品</h2>
           <p className="meta">商品名・説明・カテゴリ・価格から近い出品を表示します。</p>
           <div className="grid">{recommendations.map(entry =>
-            <ItemCard key={entry.id} item={entry} onOpen={() => {
-              openItem(entry);
-              window.scrollTo(0, 0);
-            }} />)}</div>
+            <ItemCard key={entry.id} item={entry} onOpen={() => openItem(entry)} />)}</div>
         </section>}
       </>}
       {view === 'checkout' && item && <section className="form">
@@ -195,11 +357,11 @@ function App() {
         <h1>購入内容を確認</h1><p>{item.title}</p><strong className="total">{yen.format(item.price)}</strong>
         <p className="meta">デモ購入です。請求や配送は発生しません。</p>
         <button disabled={busy} onClick={() => run(async () => {
-          await api('purchase', { id: item.id });
+          const order = await api('purchase', { id: item.id });
           const result = await api('purchases');
           setPurchases(result.items);
           navigate('purchases');
-          setMessage('購入が完了しました。');
+          setMessage(order.closed_want_id ? '購入が完了し、探しものの受付を終了しました。' : '購入が完了しました。');
           await refresh();
         })}>デモ購入を確定する</button>
       </section>}
@@ -211,18 +373,22 @@ function App() {
       {(view === 'register' || view === 'login') && <Auth mode={view} setMode={navigate} busy={busy} onAuth={(mode, credentials) => {
         if (!busy) run(async () => {
           setUser((await api(mode, credentials)).user);
-          navigate(afterAuth.view);
-          setSelected(afterAuth.item);
+          await refreshWants();
+          navigate(afterAuth.view, afterAuth.id);
         });
       }} />}
-      {view === 'listing' && <ListingForm {...catalog} run={run} busy={busy} onSave={fields => run(async () => {
-        await api('listings', fields);
-        navigate('catalog');
-        setFilter('');
-        setTerm('');
-        setMessage('商品を出品しました。');
-        await refresh();
-      })} />}
+      {view === 'listing' && (selected && (!want || want.closed) ? <section className="form">
+        <p>この探しものへの受付は終了しました。</p>
+        <button className="secondary" onClick={() => navigate('wants')}>探しものポストに戻る</button>
+      </section> : <ListingForm key={selected ?? 'new'} {...catalog} want={selected ? want : null}
+        run={run} busy={busy} onSave={fields => run(async () => {
+          await api('listings', selected ? { ...fields, want_id: selected } : fields);
+          await refresh();
+          navigate(selected ? 'want' : 'catalog', selected);
+          setFilter('');
+          setTerm('');
+          setMessage('商品を出品しました。');
+        })} />)}
     </main>
   </>;
 }
