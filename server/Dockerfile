@@ -9,7 +9,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY market.py learning.py ./
+COPY market.py learning.py listing_photos.py ./
 
 USER 10001:10001
 CMD ["python", "market.py"]

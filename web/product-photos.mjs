@@ -11,8 +11,9 @@ const demoPhotos = new Map([
 ]);
 
 export function findProductPhoto(item) {
-  // These are illustrations of the four seed listings, not of similarly named user listings.
-  return item?.seller === 'デモ出品者' ? demoPhotos.get(item.title) : undefined;
+  if (item?.has_photo) return { src: `/api/listing-photos/${item.id}`, alt: `${item.title}の商品写真` };
+  const demo = item?.seller === 'デモ出品者' ? demoPhotos.get(item.title) : undefined;
+  return demo && { ...demo, demo: true };
 }
 
 export const featuredPhoto = camera;

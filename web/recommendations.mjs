@@ -1,5 +1,45 @@
 const limit = 3;
 const minimumTextSimilarity = 0.08;
+const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('ja', { granularity: 'word' }) : null;
+const contentWord = /^(?:\p{Script=Han}{2,}|[\p{Script=Katakana}ー]{3,}|[a-z][a-z0-9.]{2,})$/iu;
+
+function explanationTerms(text) {
+  const terms = new Map();
+  if (!segmenter) return terms;
+
+  let previous = '';
+  for (const { segment } of segmenter.segment(text.normalize('NFKC'))) {
+    if (contentWord.test(segment)) {
+      terms.set(segment.toLowerCase(), segment);
+      const phrase = previous + segment;
+      if (previous && phrase.length <= 18) terms.set(phrase.toLowerCase(), phrase);
+      previous = segment;
+    } else {
+      previous = '';
+    }
+  }
+  return terms;
+}
+
+function findSharedTerm(productText, requestedTerms) {
+  if (!requestedTerms.size) return '';
+
+  const productTerms = explanationTerms(productText);
+  let longest = '';
+  for (const [key, term] of requestedTerms) {
+    if (productTerms.has(key) && term.length > longest.length) longest = term;
+  }
+  return longest;
+}
+
+function matchReason(want, sharedTerm, textOnlyMatch) {
+  const reasons = [];
+  if (sharedTerm) reasons.push(`「${sharedTerm}」が共通`);
+  else if (textOnlyMatch) reasons.push('商品名・説明が希望に近い');
+  if (want.category) reasons.push(`${want.category}に一致`);
+  reasons.push('予算内');
+  return reasons.join(' · ');
+}
 
 function textFeatures(text) {
   const terms = new Set();
@@ -52,15 +92,24 @@ export function similarListings(items, current) {
 }
 
 export function matchWant(items, want) {
+  const requestedTerms = explanationTerms(want.title);
   return compareText(items, want.title, listingText)
     .filter(({ item, textSimilarity }) => !item.sold && (want.id == null || item.want_id !== want.id) && item.price <= want.budget &&
       (want.category ? item.category === want.category : textSimilarity >= minimumTextSimilarity))
-    .sort((first, second) => second.textSimilarity - first.textSimilarity ||
-      first.item.price - second.item.price || second.item.id - first.item.id)
-    .slice(0, limit)
     .map(({ item, textSimilarity }) => ({
       item,
-      reason: textSimilarity >= minimumTextSimilarity ? '商品名・説明が希望に近く、予算内' : '希望のカテゴリに一致し、予算内',
+      textSimilarity,
+      sharedTerm: textSimilarity >= minimumTextSimilarity ? findSharedTerm(listingText(item), requestedTerms) : '',
+    }))
+    // With a category we can offer a category and price fallback. Without one,
+    // require a shared word when the request contains recognizable content words.
+    .filter(({ sharedTerm }) => want.category || !requestedTerms.size || sharedTerm)
+    .sort((first, second) => Number(Boolean(second.sharedTerm)) - Number(Boolean(first.sharedTerm)) ||
+      second.textSimilarity - first.textSimilarity || first.item.price - second.item.price || second.item.id - first.item.id)
+    .slice(0, limit)
+    .map(({ item, textSimilarity, sharedTerm }) => ({
+      item,
+      reason: matchReason(want, sharedTerm, !requestedTerms.size && textSimilarity >= minimumTextSimilarity),
     }));
 }
 

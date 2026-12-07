@@ -151,6 +151,7 @@ button:disabled { opacity: .55; cursor: not-allowed; }
   background: #eae6db;
 }
 .product-photo img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.product-photo-full img { object-fit: contain; }
 .photo-unavailable { color: var(--muted); font-size: .78rem; padding: 7px; text-align: center; }
 .title-button, .title-button:hover:enabled { border: 0; background: transparent; color: inherit; padding: 2px 0; font-weight: 700; text-align: left; overflow-wrap: anywhere; }
 .title-button:hover:enabled { text-decoration: underline; text-underline-offset: 4px; }
@@ -199,6 +200,12 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 label { display: grid; gap: 5px; font-weight: 600; }
 input, select, textarea { width: 100%; min-height: 41px; padding: 8px 11px; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--surface); color: var(--ink); }
 textarea { resize: vertical; }
+.listing-photo-field { display: grid; gap: 5px; min-width: 0; }
+.photo-input { min-width: 0; font-weight: 400; }
+.photo-input::file-selector-button { margin-inline-end: 10px; border: 0; border-radius: 3px; padding: 5px 9px; font: inherit; background: #e8eddf; color: var(--ink); cursor: pointer; }
+.listing-photo-preview { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-top: 5px; }
+.listing-photo-preview img { display: block; width: 112px; height: 84px; object-fit: contain; background: #eae6db; }
+.photo-error { color: var(--accent-dark); font-size: .9rem; }
 .columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .description, .offer-summary { overflow-wrap: anywhere; }
 .description { white-space: pre-wrap; }
@@ -206,6 +213,9 @@ textarea { resize: vertical; }
 .total { font-size: 1.6rem; font-variant-numeric: tabular-nums; }
 .guide, .notice { padding: 12px 15px; border-radius: 4px; background: #e8eddf; }
 .guide p { margin: 5px 0 10px; }
+.model-details { margin-top: 10px; font-size: .9rem; }
+.model-details summary { cursor: pointer; }
+.model-details p { margin-bottom: 0; }
 .offer-summary p, .offer-picker p { margin-bottom: 0; }
 .offer-picker label { min-width: 0; }
 .offer-picker select { min-width: 0; }

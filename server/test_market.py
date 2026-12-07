@@ -1,3 +1,4 @@
+import base64
 import io
 import json
 import os
@@ -13,7 +14,24 @@ from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 from uuid import uuid4
 
+from PIL import Image
+
 import market
+from listing_photos import MAX_BYTES, MAX_DIMENSION
+
+
+PHOTO_LISTING = {"title": "写真付きのコーヒー器具", "description": "写真管理テスト用です。",
+                 "category": "暮らし", "condition": "良好", "price": 1800}
+
+
+def image_bytes(format="JPEG", size=(160, 90), **options):
+    with Image.new("RGB", size, "#78462c") as image, io.BytesIO() as output:
+        image.save(output, format, **options)
+        return output.getvalue()
+
+
+def encode_photo(raw):
+    return base64.b64encode(raw).decode("ascii")
 
 
 class MarketplaceTest(unittest.TestCase):
@@ -179,6 +197,54 @@ class MarketplaceTest(unittest.TestCase):
         self.assertEqual(status, 201)
         for _ in range(2):
             self.assertEqual(self.call(buyer, "wants/close", result), (200, result))
+
+    def test_listing_photo_is_public_without_metadata_and_persists_after_purchase(self):
+        seller = self.register("写真を登録する出品者")
+        buyer = self.register("写真を確認する購入者")
+        exif = Image.Exif()
+        exif[271] = "synthetic-camera-info"
+        photo = encode_photo(image_bytes(exif=exif, comment=b"discarded-comment" * 800))
+        self.assertGreater(len(photo), market.JSON_BODY_LIMIT)
+        self.assertEqual(self.call(self.guest, "listings", {**PHOTO_LISTING, "photo": photo})[0], 401)
+
+        status, listing = self.call(seller, "listings", {**PHOTO_LISTING, "photo": photo})
+        self.assertEqual(status, 201)
+        item_id = listing["id"]
+        catalog = self.call(self.guest, "catalog")[1]["items"]
+        self.assertIs(catalog[0]["has_photo"], True)
+        self.assertTrue(all(item["has_photo"] is False for item in catalog[1:]))
+        self.assertNotIn("photo", catalog[0])
+
+        url = f"{self.url}listing-photos/{item_id}"
+        with self.guest.open(url, timeout=8) as response:
+            self.assertEqual(response.code, 200)
+            self.assertEqual(response.headers.get_content_type(), "image/jpeg")
+            self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+            self.assertIn("s-maxage=86400", response.headers["Cache-Control"])
+            self.assertNotIn("Set-Cookie", response.headers)
+            body = response.read()
+        with Image.open(io.BytesIO(body)) as normalized:
+            self.assertEqual(normalized.size, (160, 90))
+            self.assertEqual(dict(normalized.getexif()), {})
+            self.assertNotIn("comment", normalized.info)
+        with self.guest.open(Request(url, method="HEAD"), timeout=8) as response:
+            self.assertEqual(int(response.headers["Content-Length"]), len(body))
+            self.assertEqual(response.read(), b"")
+
+        self.assertEqual(self.call(buyer, "purchase", listing)[0], 200)
+        self.assertIs(self.call(buyer, "purchases")[1]["items"][0]["has_photo"], True)
+        self.assertEqual(self.call(self.guest, "listing-photos/1")[0], 404)
+
+    def test_malformed_photos_do_not_create_listings_or_raise_other_route_limits(self):
+        seller = self.register("写真を検証する出品者")
+        jpeg = image_bytes()
+        invalid = (None, "not-base64!", encode_photo(image_bytes("PNG")), encode_photo(jpeg[:len(jpeg) // 2]),
+                   encode_photo(image_bytes(size=(MAX_DIMENSION + 1, 3))), encode_photo(b"x" * (MAX_BYTES + 1)))
+        for photo in invalid:
+            self.assertEqual(self.call(seller, "listings", {**PHOTO_LISTING, "photo": photo})[0], 400)
+        self.assertEqual(self.call(seller, "listings", {**PHOTO_LISTING, "photo": "a" * (600 * 1024)})[0], 413)
+        self.assertEqual(self.call(seller, "estimate", {"padding": "a" * 9000})[0], 413)
+        self.assertEqual(len(self.call(self.guest, "catalog")[1]["items"]), 4)
 
 
 if __name__ == "__main__":

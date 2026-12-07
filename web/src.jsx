@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { matchWant, similarListings, suggestWants } from './recommendations.mjs';
+import { ListingPhotoInput } from './listing-photo.jsx';
 import { featuredPhoto, findProductPhoto } from './product-photos.mjs';
 import heroPhoto from './assets/circu-market.webp';
 import './style.css';
@@ -39,6 +40,8 @@ function ListingForm({ categories, conditions, want, wants, onSave, run, busy })
   });
   const [priceGuide, setPriceGuide] = useState(null);
   const [offerId, setOfferId] = useState('');
+  const [photo, setPhoto] = useState('');
+  const [preparingPhoto, setPreparingPhoto] = useState(false);
   const suggestedWants = useMemo(() => want || !wants ? [] : suggestWants(wants, fields), [want, wants, fields]);
   const offerUnavailable = offerId !== '' && !suggestedWants.some(entry => String(entry.id) === offerId);
   const change = event => {
@@ -50,7 +53,10 @@ function ListingForm({ categories, conditions, want, wants, onSave, run, busy })
   const { title, category, condition } = fields;
   return <form className="form" onSubmit={event => {
     event.preventDefault();
-    if (!busy && !offerUnavailable) onSave({ ...fields, price: Number(fields.price) }, want?.id ?? (Number(offerId) || null));
+    if (busy || offerUnavailable || preparingPhoto) return;
+    const listing = { ...fields, price: Number(fields.price) };
+    if (photo) listing.photo = photo.slice('data:image/jpeg;base64,'.length);
+    onSave(listing, want?.id ?? (Number(offerId) || null));
   }}>
     <h1>商品を出品する</h1>
     {want && <div className="guide offer-summary">
@@ -58,6 +64,7 @@ function ListingForm({ categories, conditions, want, wants, onSave, run, busy })
       <p>この探しものへの出品 · 予算 {yen.format(want.budget)} まで</p>
     </div>}
     <label>商品名<input name="title" value={title} onChange={change} required minLength={2} maxLength={80} /></label>
+    <ListingPhotoInput photo={photo} onChange={setPhoto} preparing={preparingPhoto} onPreparing={setPreparingPhoto} busy={busy} />
     <div className="columns">
       <label>カテゴリ<select name="category" value={category} onChange={change} disabled={!!want?.category}>
         {categories.map(option => <option key={option}>{option}</option>)}
@@ -79,6 +86,10 @@ function ListingForm({ categories, conditions, want, wants, onSave, run, busy })
     })}>デモ価格を推定する</button>
     {priceGuide && <div className="guide"><strong>{yen.format(priceGuide.price)}</strong><p>合成データで学習した参考値です。実際の相場とは異なります。</p>
       <button type="button" className="secondary" onClick={() => setFields(current => ({ ...current, price: priceGuide.price }))}>価格欄に入れる</button>
+      {priceGuide.metrics && <details className="model-details">
+        <summary>価格の推定方法と検証結果</summary>
+        <p>カテゴリと商品の状態ごとの価格を学習しています。検証用の合成データ{priceGuide.metrics.test_count}件で平均絶対誤差は{yen.format(priceGuide.metrics.mae)}でした。全体の平均価格を使う場合は{yen.format(priceGuide.metrics.baseline_mae)}でした。</p>
+      </details>}
     </div>}
     {!want && (suggestedWants.length > 0 || offerId !== '') && <div className="guide offer-picker">
       <label>探しものに応える（任意）
@@ -94,16 +105,17 @@ function ListingForm({ categories, conditions, want, wants, onSave, run, busy })
         '候補を選び直すか、通常の出品に切り替えてください。' :
         '商品名や説明が近く、予算とカテゴリの条件に合う投稿です。選ぶと探しものにも出品が表示されます。'}</p>
     </div>}
-    <button disabled={busy || offerUnavailable}>出品する</button>
+    <button disabled={busy || offerUnavailable || preparingPhoto}>出品する</button>
   </form>;
 }
 
 function ProductPhoto({ item, eager = false, describe = false }) {
   const photo = findProductPhoto(item);
-  return <div className="product-photo">
-    {photo ? <img src={photo.src} alt={describe ? photo.alt : ''} width="960" height="720"
-      decoding="async" loading={eager ? 'eager' : 'lazy'} /> :
-      <span className="photo-unavailable">写真の登録なし</span>}
+  const [failedPhoto, setFailedPhoto] = useState('');
+  return <div className={`product-photo${describe && photo && !photo.demo ? ' product-photo-full' : ''}`}>
+    {photo && photo.src !== failedPhoto ? <img key={photo.src} src={photo.src} alt={describe ? photo.alt : ''}
+      width="960" height="720" decoding="async" loading={eager ? 'eager' : 'lazy'} onError={() => setFailedPhoto(photo.src)} /> :
+      <span className="photo-unavailable">{photo ? '写真を読み込めませんでした' : '写真の登録なし'}</span>}
   </div>;
 }
 
@@ -406,7 +418,7 @@ function App() {
               <h1 id="item-title">{item.title}</h1>
               <strong className="total">{yen.format(item.price)}</strong>
               <p className="description">{item.description}</p>
-              <p className="item-seller">出品者 {item.seller}{findProductPhoto(item) && <span>デモ商品のイメージ画像</span>}</p>
+              <p className="item-seller">出品者 {item.seller}{findProductPhoto(item)?.demo && <span>デモ商品のイメージ画像</span>}</p>
               {item.sold ? <p className="sold-label">売り切れ</p> : user?.id === item.seller_id ? <p>あなたの出品です。</p> :
                 user ? <button onClick={() => setView('checkout')}>購入手続きへ</button> :
                   <button onClick={() => authenticate('login', 'item', item.id)}>ログインして購入</button>}

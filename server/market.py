@@ -18,12 +18,15 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 from learning import CATEGORIES, CONDITIONS, METRICS, cluster, estimate
+from listing_photos import MAX_ENCODED_LENGTH, prepare_photo
 
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "web" / "dist"
 DB = Path(os.environ.get("MARKET_DB", ROOT / ".market.sqlite3"))
 TTL = 86_400
+JSON_BODY_LIMIT = 8192
+LISTING_PHOTO_PREFIX = "/api/listing-photos/"
 ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 DESCRIPTION_INSTRUCTION = (
     "出品者が入力した商品名・カテゴリ・状態だけを、自然な日本語の一〜二文にまとめる。"
@@ -117,6 +120,12 @@ def init_db():
                 condition TEXT NOT NULL, price INTEGER NOT NULL CHECK(price > 0),
                 buyer_id {reference_type} REFERENCES users(id), purchased_at BIGINT,
                 CHECK(buyer_id IS NULL OR buyer_id != seller_id)
+            )
+        """)
+        db.execute(f"""
+            CREATE TABLE IF NOT EXISTS listing_photos (
+                listing_id {reference_type} PRIMARY KEY REFERENCES listings(id) ON DELETE CASCADE,
+                jpeg {bytes_type} NOT NULL
             )
         """)
         db.execute(f"""
@@ -296,9 +305,15 @@ def gemini_cloud_description(project, model, product):
 
 
 LIST_QUERY = """SELECT l.id, l.seller_id, l.title, l.description, l.category, l.condition, l.price,
-               CAST(l.buyer_id IS NOT NULL AS INTEGER) AS sold, u.name AS seller, o.want_id
+               CAST(l.buyer_id IS NOT NULL AS INTEGER) AS sold, u.name AS seller, o.want_id,
+               p.listing_id IS NOT NULL AS has_photo
                FROM listings l JOIN users u ON u.id = l.seller_id
-               LEFT JOIN want_offers o ON o.listing_id = l.id"""
+               LEFT JOIN want_offers o ON o.listing_id = l.id
+               LEFT JOIN listing_photos p ON p.listing_id = l.id"""
+
+
+def listing_summary(row):
+    return dict(row, has_photo=bool(row["has_photo"]))
 
 
 def cookie_header(token, ttl):
@@ -310,15 +325,23 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.dispatch("GET")
 
+    def do_HEAD(self):
+        path = urlsplit(self.path).path
+        if path.startswith(LISTING_PHOTO_PREFIX):
+            self.dispatch("HEAD")
+        else:
+            self.send_error(501)
+
     def do_POST(self):
         self.dispatch("POST")
 
-    def json_body(self):
+    def json_body(self, path):
         if self.headers.get_content_type() != "application/json":
             raise Problem(415, "JSON形式で送信してください。")
+        limit = JSON_BODY_LIMIT + (MAX_ENCODED_LENGTH if path == "/api/listings" else 0)
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 8192:
+            if not 0 < length <= limit:
                 raise Problem(413, "送信内容が空か、サイズが上限を超えています。")
             data = json.loads(self.rfile.read(length))
         except (ValueError, UnicodeError):
@@ -340,7 +363,10 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET" and not path.startswith("/api/"):
                 self.static(path)
                 return
-            data = self.json_body() if method == "POST" else {}
+            if method in ("GET", "HEAD") and path.startswith(LISTING_PHOTO_PREFIX):
+                self.listing_photo(path.removeprefix(LISTING_PHOTO_PREFIX))
+                return
+            data = self.json_body(path) if method == "POST" else {}
             with database() as db:
                 status, result, session = self.route(db, method, path, data)
             self.respond(status, result, session)
@@ -358,7 +384,26 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Set-Cookie", cookie_header(session, TTL if session else 0))
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def listing_photo(self, identifier):
+        if not (1 <= len(identifier) <= 19 and identifier.isascii() and identifier.isdecimal()
+                and 0 < int(identifier) < 2**63):
+            raise Problem(404, "写真が見つかりません。")
+        with database() as db:
+            photo = db.execute("SELECT jpeg FROM listing_photos WHERE listing_id = ?", (int(identifier),)).fetchone()
+        if photo is None:
+            raise Problem(404, "写真が見つかりません。")
+        body = photo["jpeg"]
+        self.send_response(200)
+        self.send_header("Content-Type", "image/jpeg")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "public, max-age=3600, s-maxage=86400, immutable")
+        self.end_headers()
+        if self.command == "GET":
+            self.wfile.write(body)
 
     def static(self, path):
         if path == "/":
@@ -387,7 +432,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/me":
                 return 200, {"user": dict(user) if user else None}, None
             if path == "/api/catalog":
-                items = [dict(row) for row in db.execute(f"{LIST_QUERY} ORDER BY l.id DESC")]
+                items = [listing_summary(row) for row in db.execute(f"{LIST_QUERY} ORDER BY l.id DESC")]
                 for item in items:
                     item["segment"] = cluster(item["price"], item["condition"])
                 return 200, {"items": items, "categories": list(CATEGORIES), "conditions": list(CONDITIONS)}, None
@@ -403,7 +448,7 @@ class Handler(BaseHTTPRequestHandler):
                 return 200, {"wants": wants}, None
             if path == "/api/purchases" and user:
                 rows = db.execute(f"{LIST_QUERY} WHERE l.buyer_id = ? ORDER BY l.purchased_at DESC", (user["id"],))
-                return 200, {"items": [dict(row) for row in rows]}, None
+                return 200, {"items": [listing_summary(row) for row in rows]}, None
         if method == "POST":
             if path in ("/api/register", "/api/login"):
                 name = field(data, "name", 2, 40, "ユーザー名")
@@ -479,6 +524,12 @@ class Handler(BaseHTTPRequestHandler):
                     return 200, {"description": gemini_description(title, category, condition, user["id"])}, None
                 description = field(data, "description", 1, 800, "説明")
                 price = amount(data, "price", "価格")
+                photo = None
+                if "photo" in data:
+                    try:
+                        photo = prepare_photo(data["photo"])
+                    except ValueError as exc:
+                        raise Problem(400, str(exc)) from None
                 requested = data.get("want_id")
                 if requested is not None:
                     requested = want_id(requested)
@@ -489,6 +540,8 @@ class Handler(BaseHTTPRequestHandler):
                 if requested is not None:
                     db.execute("INSERT INTO want_offers(listing_id, want_id) VALUES (?, ?)",
                                (item["id"], requested))
+                if photo is not None:
+                    db.execute("INSERT INTO listing_photos(listing_id, jpeg) VALUES (?, ?)", (item["id"], photo))
                 return 201, {"id": item["id"]}, None
         if path == "/api/purchases":
             raise Problem(401, "ログインしてください。")
