@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPConnection
 from http.cookiejar import CookieJar
 from pathlib import Path
 from unittest.mock import patch
@@ -242,8 +243,19 @@ class MarketplaceTest(unittest.TestCase):
                    encode_photo(image_bytes(size=(MAX_DIMENSION + 1, 3))), encode_photo(b"x" * (MAX_BYTES + 1)))
         for photo in invalid:
             self.assertEqual(self.call(seller, "listings", {**PHOTO_LISTING, "photo": photo})[0], 400)
-        self.assertEqual(self.call(seller, "listings", {**PHOTO_LISTING, "photo": "a" * (600 * 1024)})[0], 413)
-        self.assertEqual(self.call(seller, "estimate", {"padding": "a" * 9000})[0], 413)
+        # The server rejects the declared size before reading any body. Testing with
+        # headers alone avoids racing a client upload against the closed connection.
+        for route, size in (("listings", 600 * 1024), ("estimate", 9000)):
+            with self.subTest(route=route):
+                connection = HTTPConnection("127.0.0.1", self.server.server_port, timeout=8)
+                try:
+                    connection.request("POST", f"/api/{route}", headers={
+                        "Content-Type": "application/json", "Content-Length": str(size),
+                    })
+                    with connection.getresponse() as response:
+                        self.assertEqual(response.status, 413)
+                finally:
+                    connection.close()
         self.assertEqual(len(self.call(self.guest, "catalog")[1]["items"]), 4)
 
 
