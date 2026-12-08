@@ -148,6 +148,14 @@ function WantCard({ want, onOpen }) {
   </article>;
 }
 
+function SearchBox({ label, placeholder, value, onChange }) {
+  return <label className="search">
+    <span className="visually-hidden">{label}</span>
+    <span className="search-icon" aria-hidden="true" />
+    <input type="search" placeholder={placeholder} value={value} onChange={event => onChange(event.target.value)} />
+  </label>;
+}
+
 function WantForm({ categories, draft, setDraft, items, openItem, onPost, user, busy, onBack }) {
   const [preview, setPreview] = useState(null);
   const matches = useMemo(() => preview ? matchWant(items, preview) : [], [items, preview]);
@@ -234,6 +242,7 @@ function App() {
   const [view, setView] = useState('catalog');
   const [filter, setFilter] = useState('');
   const [term, setTerm] = useState('');
+  const [wantTerm, setWantTerm] = useState('');
   const [selected, setSelected] = useState(null);
   const [afterAuth, setAfterAuth] = useState({ view: 'catalog', id: null });
   const [purchases, setPurchases] = useState([]);
@@ -271,6 +280,9 @@ function App() {
 
   const matches = catalog.items.filter(item => (!filter || item.category === filter) &&
     `${item.title} ${item.description}`.toLowerCase().includes(term.trim().toLowerCase()));
+  const wantKeyword = wantTerm.normalize('NFKC').trim().toLowerCase();
+  const matchingWants = wantKeyword ? wants?.filter(entry =>
+    `${entry.title} ${entry.category}`.normalize('NFKC').toLowerCase().includes(wantKeyword)) : wants;
   const pictured = catalog.items.filter(entry => !entry.sold && findProductPhoto(entry));
   const featured = pictured.find(entry => entry.title === 'フィルムカメラ入門セット') ?? pictured[0];
   const item = catalog.items.find(entry => entry.id === selected);
@@ -344,12 +356,7 @@ function App() {
             <div><h2 id="market-title">出品された商品</h2>
               <span className="result-count" aria-live="polite">{catalog.categories.length ? `${matches.length}件` : '読み込み中…'}</span>
             </div>
-            <label className="search">
-              <span className="visually-hidden">商品を検索</span>
-              <span className="search-icon" aria-hidden="true" />
-              <input type="search" placeholder="商品名・説明で検索" value={term}
-                onChange={event => setTerm(event.target.value)} />
-            </label>
+            <SearchBox label="商品を検索" placeholder="商品名・説明で検索" value={term} onChange={setTerm} />
           </div>
           <div className="filters" role="group" aria-label="カテゴリで絞る">{['', ...catalog.categories].map(option =>
             <button key={option} aria-pressed={option === filter} onClick={() => setFilter(option)}>{option || 'すべて'}</button>)}</div>
@@ -372,18 +379,25 @@ function App() {
             <WantCard key={entry.id} want={entry} onOpen={() => navigate('want', entry.id)} />)}</div>
         </section>}
       </>}
-      {view === 'wants' && <>
-        <section className="board-heading">
+      {view === 'wants' && <section aria-labelledby="want-board-title">
+        <div className="board-heading">
           <div>
-            <h1>探しものポスト</h1>
+            <h1 id="want-board-title">探しものポスト</h1>
             <p>近い出品を探したり、手元にあるものを探している人に届けたりできます。</p>
           </div>
           <button onClick={() => navigate('want-form')}>探しものを書く</button>
-        </section>
-        {wants?.length ? <div className="wants-grid">{wants.map(entry =>
+        </div>
+        <div className="board-search">
+          <SearchBox label="探しものを検索" placeholder="投稿内容・カテゴリで検索" value={wantTerm} onChange={setWantTerm} />
+          <span className="result-count" aria-live="polite">{matchingWants ? `${matchingWants.length}件` : '読み込み中…'}</span>
+        </div>
+        {matchingWants?.length ? <div className="wants-grid">{matchingWants.map(entry =>
           <WantCard key={entry.id} want={entry} onOpen={() => navigate('want', entry.id)} />)}</div> :
-          <p className="meta">{wants ? 'まだ探しものがありません。' : '読み込み中…'}</p>}
-      </>}
+          wants && <div className="empty-state">
+            <p>{wantKeyword ? '条件に合う探しものが見つかりません。' : 'まだ探しものがありません。'}</p>
+            {wantKeyword && <button type="button" className="secondary" onClick={() => setWantTerm('')}>検索条件をクリア</button>}
+          </div>}
+      </section>}
       {view === 'want-form' && <WantForm categories={catalog.categories} draft={wantDraft} setDraft={setWantDraft}
         items={catalog.items} openItem={openItem} onBack={() => navigate('wants')} user={user} busy={busy}
         onPost={fields => {

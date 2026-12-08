@@ -185,6 +185,8 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 .board-heading { display: flex; justify-content: space-between; align-items: end; gap: 16px 24px; margin: 14px 0 26px; }
 .board-heading p { color: var(--muted); margin-top: 6px; }
 .board-heading button { flex: 0 0 auto; }
+.board-search { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 13px; margin-bottom: 14px; }
+.board-search .search { flex: 1 1 220px; max-width: 338px; }
 
 .form {
   display: grid;
