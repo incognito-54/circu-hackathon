@@ -35,11 +35,25 @@ DESCRIPTION_INSTRUCTION = (
     "情報が少なければ短くてよい。前置きや箇条書きは付けず、説明文だけを返す。"
 )
 DESCRIPTION_TOKEN_LIMIT = 256
+DEMO_SELLER = "デモ出品者"
 ITEMS = [
     ("生成りのキャンバストート", "A4が入る帆布のトートバッグ。内ポケットが1つあります。", "ファッション", "良好", 3200),
     ("フィルムカメラ入門セット", "35mmフィルム用。ストラップと説明書付き。", "家電", "良好", 9800),
     ("陶器のコーヒードリッパー", "1〜2杯用。色は深緑です。", "暮らし", "新品同様", 2500),
     ("週末の写真集 3冊セット", "風景写真を中心に集めた3冊。表紙に少し折れがあります。", "本・ホビー", "使用感あり", 1800),
+    # Newest listings appear first. Alternate categories to vary the catalog rows.
+    ("折りたたみ木製チェスセット", "木製の駒を盤の内側にしまえます。盤の角に小さな擦れがあります。", "本・ホビー", "使用感あり", 4300),
+    ("耐熱ガラスのコーヒーサーバー", "目盛り付きの耐熱ガラス製。コーヒーを2〜3杯分淹れるのに使えます。", "暮らし", "良好", 2200),
+    ("オリーブ色のBluetoothスピーカー", "片手で持てる小型のワイヤレススピーカー。充電と音声再生を確認済みです。", "家電", "良好", 6500),
+    ("アイボリーのトレイルスニーカー", "凹凸のあるアウトソールを備えた26cmのスニーカー。かかとに軽い擦れがあります。", "ファッション", "使用感あり", 5400),
+    ("携帯用の水彩絵具セット", "金属ケースに固形の水彩絵具12色を収納。何色か試し塗りをしています。", "本・ホビー", "良好", 1900),
+    ("釉薬の小皿 3枚セット", "釉薬の表情が異なる陶器の小皿3枚。取り皿やおやつ用に使いやすいサイズです。", "暮らし", "新品同様", 2800),
+    ("クリーム色のコンパクトキーボード", "テンキーのないクリーム色のキーボード。すべてのキーの入力を確認済みです。", "家電", "良好", 7800),
+    ("ブラウンのレザーショルダーバッグ", "長さを調整できる肩ひも付きの小ぶりな本革バッグ。ふたの縁に軽い擦れがあります。", "ファッション", "良好", 7200),
+    ("東京の建築さんぽガイド", "東京の近現代建築を巡る散歩ガイド。地図と建物の写真付きで、書き込みはありません。", "本・ホビー", "良好", 1450),
+    ("アイボリーのドーム型デスクライト", "丸いシェードの卓上ライト。アイボリーの塗装で、点灯を確認済みです。", "暮らし", "良好", 4600),
+    ("ワイヤレスヘッドホン（サンドベージュ）", "耳を覆うクッション付きのワイヤレスヘッドホン。Bluetooth接続と音声再生を確認済みです。", "家電", "新品同様", 11800),
+    ("サックスブルーのリネンシャツ", "さらっとした麻素材の長袖シャツ。ゆったりしたMサイズで、目立つ汚れはありません。", "ファッション", "良好", 3900),
 ]
 SAMPLE_WANTS = [
     ("photo", "フィルムカメラで街の写真を撮りたい", "家電", 12000),
@@ -149,14 +163,14 @@ def init_db():
         """)
         db.execute("CREATE INDEX IF NOT EXISTS rate_limits_expires ON rate_limits (expires)")
         seeded = db.execute("""INSERT INTO users(name, salt, password) VALUES (?, ?, ?)
-            ON CONFLICT DO NOTHING RETURNING id""", ("デモ出品者", b"", b"")).fetchone()
-        if seeded:
-            db.executemany("""INSERT INTO listings(seller_id, title, description, category, condition, price)
-                VALUES (?, ?, ?, ?, ?, ?)""", [(seeded["id"], *item) for item in ITEMS])
-        demo = seeded or db.execute("SELECT id FROM users WHERE name = ?", ("デモ出品者",)).fetchone()
+            ON CONFLICT DO NOTHING RETURNING id""", (DEMO_SELLER, b"", b"")).fetchone()
+        demo_id = (seeded or db.execute("SELECT id FROM users WHERE name = ?", (DEMO_SELLER,)).fetchone())["id"]
+        titles = {row["title"] for row in db.execute("SELECT title FROM listings WHERE seller_id = ?", (demo_id,))}
+        db.executemany("""INSERT INTO listings(seller_id, title, description, category, condition, price)
+            VALUES (?, ?, ?, ?, ?, ?)""", [(demo_id, *item) for item in ITEMS if item[0] not in titles])
         db.executemany("""INSERT INTO wants(sample_key, title, category, budget, requester_id)
             VALUES (?, ?, ?, ?, ?) ON CONFLICT (sample_key) DO NOTHING""",
-            [(*want, demo["id"]) for want in SAMPLE_WANTS])
+            [(*want, demo_id) for want in SAMPLE_WANTS])
 
 
 def enforce_limits(*limits):

@@ -140,7 +140,9 @@ class MarketplaceTest(unittest.TestCase):
 
     def test_seed_and_login_name_limit(self):
         market.init_db()
-        self.assertEqual(len(self.call(self.guest, "catalog")[1]["items"]), 4)
+        items = self.call(self.guest, "catalog")[1]["items"]
+        self.assertEqual(len(items), 16)
+        self.assertEqual([item["category"] for item in items[:4]], ["ファッション", "家電", "暮らし", "本・ホビー"])
         samples = self.call(self.guest, "wants")[1]["wants"]
         self.assertEqual(len(samples), 2)
         self.assertTrue(all(entry["sample"] for entry in samples))
@@ -154,6 +156,40 @@ class MarketplaceTest(unittest.TestCase):
             for _ in range(10):
                 market.enforce_limits(("auth", market.session_digest("limited"), 60, 10))
             self.assertEqual(self.call(client, "login", {**same_name, "name": "LIMITED"})[0], 429)
+
+    def test_expanded_seed_preserves_existing_catalog_and_purchase_history(self):
+        legacy_titles = ("生成りのキャンバストート", "フィルムカメラ入門セット",
+                         "陶器のコーヒードリッパー", "週末の写真集 3冊セット")
+        with market.database() as db:
+            # Recreate the catalog from before the expansion while keeping its existing IDs.
+            demo_id = db.execute("SELECT id FROM users WHERE name = ?", (market.DEMO_SELLER,)).fetchone()["id"]
+            db.execute("DELETE FROM listings WHERE seller_id = ? AND title NOT IN (?, ?, ?, ?)",
+                       (demo_id, *legacy_titles))
+
+        buyer = self.register("デモ商品を購入するユーザー")
+        seller = self.register("同名の商品を出品するユーザー")
+        original = self.call(self.guest, "catalog")[1]["items"]
+        self.assertCountEqual([item["title"] for item in original], legacy_titles)
+        purchase = {"id": original[0]["id"]}
+        self.assertEqual(self.call(buyer, "purchase", purchase)[0], 200)
+        history = self.call(buyer, "purchases")[1]["items"]
+        shared_title = "サックスブルーのリネンシャツ"
+        status, user_listing = self.call(seller, "listings", {**PHOTO_LISTING, "title": shared_title})
+        self.assertEqual(status, 201)
+        previous = {item["id"]: item for item in self.call(self.guest, "catalog")[1]["items"]}
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            list(executor.map(lambda _: market.init_db(), range(2)))
+
+        catalog = self.call(self.guest, "catalog")[1]["items"]
+        seeded = [item for item in catalog if item["seller"] == market.DEMO_SELLER]
+        self.assertCountEqual([item["title"] for item in seeded], [item[0] for item in market.ITEMS])
+        self.assertEqual({item["id"]: item for item in catalog if item["id"] in previous}, previous)
+        self.assertEqual(self.call(buyer, "purchases")[1]["items"], history)
+        self.assertTrue(previous[purchase["id"]]["sold"])
+        same_title = [item for item in catalog if item["title"] == shared_title]
+        self.assertEqual(len(same_title), 2)
+        self.assertEqual({item["seller"] for item in same_title}, {market.DEMO_SELLER, previous[user_listing["id"]]["seller"]})
 
     def test_want_offer_and_purchase(self):
         buyer = self.register("探しものの投稿者")
@@ -238,6 +274,7 @@ class MarketplaceTest(unittest.TestCase):
 
     def test_malformed_photos_do_not_create_listings_or_raise_other_route_limits(self):
         seller = self.register("写真を検証する出品者")
+        previous = self.call(self.guest, "catalog")[1]["items"]
         jpeg = image_bytes()
         invalid = (None, "not-base64!", encode_photo(image_bytes("PNG")), encode_photo(jpeg[:len(jpeg) // 2]),
                    encode_photo(image_bytes(size=(MAX_DIMENSION + 1, 3))), encode_photo(b"x" * (MAX_BYTES + 1)))
@@ -256,7 +293,7 @@ class MarketplaceTest(unittest.TestCase):
                         self.assertEqual(response.status, 413)
                 finally:
                     connection.close()
-        self.assertEqual(len(self.call(self.guest, "catalog")[1]["items"]), 4)
+        self.assertEqual(self.call(self.guest, "catalog")[1]["items"], previous)
 
 
 if __name__ == "__main__":

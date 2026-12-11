@@ -242,6 +242,7 @@ function App() {
   const [view, setView] = useState('catalog');
   const [filter, setFilter] = useState('');
   const [term, setTerm] = useState('');
+  const [priceOrder, setPriceOrder] = useState('');
   const [wantTerm, setWantTerm] = useState('');
   const [selected, setSelected] = useState(null);
   const [afterAuth, setAfterAuth] = useState({ view: 'catalog', id: null });
@@ -278,8 +279,11 @@ function App() {
     navigate(mode);
   }
 
+  const keyword = term.normalize('NFKC').trim().toLowerCase();
   const matches = catalog.items.filter(item => (!filter || item.category === filter) &&
-    `${item.title} ${item.description}`.toLowerCase().includes(term.trim().toLowerCase()));
+    `${item.title} ${item.description}`.normalize('NFKC').toLowerCase().includes(keyword));
+  if (priceOrder === 'low') matches.sort((a, b) => a.price - b.price);
+  if (priceOrder === 'high') matches.sort((a, b) => b.price - a.price);
   const wantKeyword = wantTerm.normalize('NFKC').trim().toLowerCase();
   const matchingWants = wantKeyword ? wants?.filter(entry =>
     `${entry.title} ${entry.category}`.normalize('NFKC').toLowerCase().includes(wantKeyword)) : wants;
@@ -358,8 +362,18 @@ function App() {
             </div>
             <SearchBox label="商品を検索" placeholder="商品名・説明で検索" value={term} onChange={setTerm} />
           </div>
-          <div className="filters" role="group" aria-label="カテゴリで絞る">{['', ...catalog.categories].map(option =>
-            <button key={option} aria-pressed={option === filter} onClick={() => setFilter(option)}>{option || 'すべて'}</button>)}</div>
+          <div className="catalog-controls">
+            <div className="filters" role="group" aria-label="カテゴリで絞る">{['', ...catalog.categories].map(option =>
+              <button key={option} aria-pressed={option === filter} onClick={() => setFilter(option)}>{option || 'すべて'}</button>)}</div>
+            <label className="catalog-order">
+              <span className="visually-hidden">商品の並び順</span>
+              <select value={priceOrder} onChange={event => setPriceOrder(event.target.value)}>
+                <option value="">新着順</option>
+                <option value="low">価格が安い順</option>
+                <option value="high">価格が高い順</option>
+              </select>
+            </label>
+          </div>
           {matches.length ? <div className="grid">{matches.map(entry =>
             <ItemCard key={entry.id} item={entry} onOpen={() => openItem(entry)} />)}</div> :
             !!catalog.categories.length && <div className="empty-state">
