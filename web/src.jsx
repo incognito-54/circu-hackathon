@@ -341,14 +341,10 @@ function App() {
       {error && <div className="notice error" role="alert">{error}</div>}
       {message && <div className="notice" role="status">{message}</div>}
       {view === 'catalog' && <>
-        <section className="hero">
-          <div className="hero-copy">
-            <h1>欲しいものから、<br />はじまるフリマ。</h1>
-            <p>探しものに使い道と予算を書くと、条件に近い出品が見つかります。</p>
-            <div className="hero-actions">
-              <button onClick={() => navigate('want-form')}>探しものを書く</button>
-              <a href="#market-title">出品を見る <span aria-hidden="true">↓</span></a>
-            </div>
+        <section className="hero" aria-label="商品を探す">
+          <div className="hero-actions">
+            <button onClick={() => navigate('want-form')}>探しものを書く</button>
+            <a href="#market-title">出品を見る <span aria-hidden="true">↓</span></a>
           </div>
           <div className="hero-media">
             {featured ? <button type="button" className="featured-product" onClick={() => openItem(featured)}
@@ -365,7 +361,7 @@ function App() {
         </section>
         <section className="catalog" aria-labelledby="market-title">
           <div className="section-title catalog-title">
-            <div><h2 id="market-title">出品された商品</h2>
+            <div><h1 id="market-title">出品された商品</h1>
               <span className="result-count" aria-live="polite">{catalog.categories.length ? `${matches.length}件` : '読み込み中…'}</span>
             </div>
             <SearchBox label="商品を検索" placeholder="商品名・説明で検索" value={term} onChange={setTerm} />
