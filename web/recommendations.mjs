@@ -1,5 +1,8 @@
+import merrec from './merrec-category-transitions.json' with { type: 'json' };
+
 const limit = 3;
 const minimumTextSimilarity = 0.08;
+const categoryTransitionWeight = 0.15;
 const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('ja', { granularity: 'word' }) : null;
 const contentWord = /^(?:\p{Script=Han}{2,}|[\p{Script=Katakana}ー]{3,}|[a-z][a-z0-9.]{2,})$/iu;
 
@@ -79,12 +82,17 @@ const listingText = item => `${item.title} ${item.description}`;
 
 export function similarListings(items, current) {
   if (!items.some(item => item.id === current.id)) return [];
+  const transitions = merrec.probabilities[current.category];
   return compareText(items, listingText(current), listingText)
     .filter(({ item }) => item.id !== current.id && !item.sold)
     .map(({ item, textSimilarity }) => {
       const categorySimilarity = item.category === current.category ? 1 : 0;
       const priceSimilarity = 1 / (1 + Math.abs(Math.log(item.price / current.price)));
-      return { item, score: 0.7 * textSimilarity + 0.2 * categorySimilarity + 0.1 * priceSimilarity };
+      const contentScore = 0.7 * textSimilarity + 0.2 * categorySimilarity + 0.1 * priceSimilarity;
+      const score = transitions
+        ? (1 - categoryTransitionWeight) * contentScore + categoryTransitionWeight * (transitions[item.category] ?? 0)
+        : contentScore;
+      return { item, score };
     })
     .sort((first, second) => second.score - first.score || second.item.id - first.item.id)
     .slice(0, limit)

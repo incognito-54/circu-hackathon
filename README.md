@@ -61,6 +61,22 @@ python3 server/market.py
 
 買い手向け推薦の確認では、デモ用の17商品と、正解を手作業で決めた12件の希望を使用しました。予算・カテゴリで絞った新着順と比べ、正解がある10件で1位に正解が出たのは9件（新着順は1件）、上位3件の順位を加味したMRR@3は0.900（同0.367）でした。対象商品がない2件では、2件とも候補なしと判定しました（新着順は0件）。`npm --prefix web test` で同じ比較を再現できます。結果はこのデモ用データでの値です。
 
+### 商品詳細の関連推薦に使う公開データ
+
+商品詳細の「似ている商品」では、商品名・説明・カテゴリ・価格の近さに加えて、米国Mercariが公開した **MerRec** の閲覧ログから学んだカテゴリの遷移確率を使います。同じセッション内で、あるカテゴリの商品を見た後にどのカテゴリの商品を見たかを集計し、関連商品の順位に15%の重みで加えています。
+
+学習には2023年5月の公開Parquetファイル1個（504,013行）を使いました。5月25日を境に、セッションが重ならないよう学習176,581件と評価42,377件のカテゴリ遷移に分けました。ファイルの版、カテゴリの対応関係、評価結果は[学習スクリプト](scripts/train_merrec_transitions.py)と[集計結果](web/merrec-category-transitions.json)に記録しています。公開版で読み込むのは、この集計結果です。
+
+次に閲覧されるカテゴリの1位正解率は、カテゴリ遷移モデルが91.0%、全体の閲覧人気順が61.6%、直前と同じカテゴリを選ぶ基準が91.0%でした。同カテゴリを優先する基準との確率の比較では、対数損失が0.394から0.362に下がりました。比較の対象は、MerRecの評価分に含まれるカテゴリの閲覧順です。
+
+再現するときは、`pandas` と `pyarrow` を用意し、固定版の[元ファイル](https://huggingface.co/datasets/mercari-us/merrec/resolve/dd2b3c6f6f19d4814bb839ee6e8ab41926a14343/20230501/000000000000.parquet)を手元に保存してから実行します。
+
+```sh
+python3 scripts/train_merrec_transitions.py /tmp/000000000000.parquet --output web/merrec-category-transitions.json
+```
+
+データ提供元はMercari USです。公開データをカテゴリ遷移の集計表に加工し、非商用のハッカソンデモに使っています。[MerRec Dataset](https://huggingface.co/datasets/mercari-us/merrec) · [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)
+
 ## Gemini
 
 `GEMINI_API_KEY` と、対象アカウントで利用できるモデルIDを `GEMINI_MODEL` に設定してPythonサーバーを起動します。今回の商品名・カテゴリ・状態に加え、同カテゴリで商品名が近い公開出品を最大3件、説明の書き方の参考として送ります。参考出品が見つからない場合は今回の商品情報だけで生成します。返った説明は出品者が編集してから保存できます。[Gemini APIの仕様](https://aistudio.google.com/api-reference/interactions-api)

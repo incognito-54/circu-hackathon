@@ -455,7 +455,7 @@ function App() {
         </section>
         {!!recommendations.length && <section className="related" aria-labelledby="related-title">
           <h2 id="related-title">似ている商品</h2>
-          <p className="meta">商品名・説明・カテゴリ・価格から近い出品を表示します。</p>
+          <p className="meta">商品の近さに、米国Mercariの公開データ <a href="https://huggingface.co/datasets/mercari-us/merrec" target="_blank" rel="noreferrer">MerRec</a> の閲覧傾向を加えています。</p>
           <div className="grid">{recommendations.map(entry =>
             <ItemCard key={entry.id} item={entry} onOpen={() => openItem(entry)} />)}</div>
         </section>}

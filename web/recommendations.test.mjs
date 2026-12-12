@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import merrec from './merrec-category-transitions.json' with { type: 'json' };
 import { evaluateMatching } from './recommendation-evaluation.mjs';
 import { matchWant, similarListings, suggestWants } from './recommendations.mjs';
 
@@ -31,6 +32,18 @@ test('similar items prioritize shared text and exclude sold or current items', (
   const results = similarListings([camera, related, unrelated, { ...related, id: 4, sold: true }], camera);
 
   assert.deepEqual(results.map(item => item.id), [2, 3]);
+});
+
+test('related listings with equal content scores are ranked by MerRec viewing transitions', () => {
+  const otherCategories = Object.entries(merrec.probabilities[camera.category])
+    .filter(([category]) => category !== camera.category)
+    .sort((first, second) => second[1] - first[1]);
+  const [moreLikely, lessLikely] = [otherCategories[0], otherCategories.at(-1)];
+  assert.ok(moreLikely[1] > lessLikely[1]);
+
+  const items = [camera, { ...camera, id: 2, category: moreLikely[0] },
+    { ...camera, id: 3, category: lessLikely[0] }];
+  assert.deepEqual(similarListings(items, camera).map(item => item.id), [2, 3]);
 });
 
 test('sellers see matching open requests and can offer at the budget boundary', () => {

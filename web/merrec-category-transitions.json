@@ -1,0 +1,103 @@
+{
+  "schemaVersion": 1,
+  "source": {
+    "dataset": "MerRec",
+    "authors": "Lichi Li, Zainul Abi Din, Zhen Tan, Sam London, Tianlong Chen, Ajay Daptardar",
+    "datasetUrl": "https://huggingface.co/datasets/mercari-us/merrec",
+    "paperUrl": "https://doi.org/10.1145/3690624.3709394",
+    "revision": "dd2b3c6f6f19d4814bb839ee6e8ab41926a14343",
+    "shard": "20230501/000000000000.parquet",
+    "sha256": "a313f33486c8c2fdb2f40be3d0570a27fe814d0436bd4c1e8050522d4449b468",
+    "license": "CC BY-NC 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-nc/4.0/",
+    "modifications": "Mapped categories and aggregated timestamp-ordered item views into transition counts and probabilities.",
+    "limitations": "One May 2023 Mercari US shard and four mapped categories. Sessions may be partial; results describe only this sample and do not measure Circu users, purchases, or text matching.",
+    "downloadUrl": "https://huggingface.co/datasets/mercari-us/merrec/resolve/dd2b3c6f6f19d4814bb839ee6e8ab41926a14343/20230501/000000000000.parquet",
+    "sourceRows": 504013,
+    "itemViewRows": 429987,
+    "firstViewUtc": "2023-05-01T00:00:01+00:00",
+    "lastViewUtc": "2023-05-30T23:59:59+00:00",
+    "mappedViewRows": 324601,
+    "timeTieSessionsExcluded": 12,
+    "repeatedMappedViewsExcluded": 8013,
+    "crossingSessionsExcluded": 11,
+    "observedSessions": 95310
+  },
+  "rootCategoryMapping": {
+    "Women": "ファッション",
+    "Men": "ファッション",
+    "Books": "本・ホビー",
+    "Toys & Collectibles": "本・ホビー",
+    "Arts & Crafts": "本・ホビー",
+    "Electronics": "家電",
+    "Home": "暮らし"
+  },
+  "subcategoryOverrides": {
+    "Electronics > Media": "本・ホビー",
+    "Electronics > Video games & consoles": "本・ホビー",
+    "Electronics > Video Game Merchandise": "本・ホビー",
+    "Home > Home appliances": "家電",
+    "Home > Kitchen Small Appliances": "家電"
+  },
+  "priorStrength": 20,
+  "evaluation": {
+    "target": "category of the next distinct mapped listing view in that session, without crossing unmapped events",
+    "splitCutoffUtc": "2023-05-25T00:00:00+00:00",
+    "trainSessionsWithTransitions": 36168,
+    "testSessionsWithTransitions": 8877,
+    "trainTransitions": 176581,
+    "testTransitions": 42377,
+    "trainTransitionsFromCategory": {
+      "ファッション": 109333,
+      "本・ホビー": 48069,
+      "家電": 7597,
+      "暮らし": 11582
+    },
+    "model": {
+      "hitAt1": 0.910093,
+      "logLoss": 0.362338
+    },
+    "baseline": {
+      "hitAt1": 0.616325,
+      "logLoss": 0.934627
+    },
+    "baselineMethod": "global next-view category popularity with add-one smoothing, fitted only on training sessions",
+    "sameCategoryBaseline": {
+      "hitAt1": 0.910093,
+      "logLoss": 0.394069
+    },
+    "sameCategoryBaselineMethod": "one shared probability of staying in the source category, with other destinations based on training popularity"
+  },
+  "priorProbabilities": {
+    "ファッション": 0.618608602,
+    "本・ホビー": 0.272390067,
+    "家電": 0.042953818,
+    "暮らし": 0.066047513
+  },
+  "probabilities": {
+    "ファッション": {
+      "ファッション": 0.950558029,
+      "本・ホビー": 0.028654429,
+      "家電": 0.005796449,
+      "暮らし": 0.014991093
+    },
+    "本・ホビー": {
+      "ファッション": 0.064762673,
+      "本・ホビー": 0.888258184,
+      "家電": 0.015821894,
+      "暮らし": 0.031157249
+    },
+    "家電": {
+      "ファッション": 0.082627304,
+      "本・ホビー": 0.106006013,
+      "家電": 0.777059088,
+      "暮らし": 0.034307595
+    },
+    "暮らし": {
+      "ファッション": 0.137508375,
+      "本・ホビー": 0.126223737,
+      "家電": 0.023604471,
+      "暮らし": 0.712663416
+    }
+  }
+}
