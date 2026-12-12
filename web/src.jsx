@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { matchWant, similarListings, suggestWants } from './recommendations.mjs';
 import { ListingPhotoInput } from './listing-photo.jsx';
 import { Messages } from './messages.jsx';
+import { Notifications, useNotifications } from './notifications.jsx';
 import { featuredPhoto, findProductPhoto } from './product-photos.mjs';
 import heroPhoto from './assets/circu-market.webp';
 import './style.css';
@@ -191,7 +192,7 @@ function WantForm({ categories, draft, setDraft, items, openItem, onPost, user, 
           </select>
         </label>
       </div>
-      <p className="meta">公開する場合は、住所や連絡先を含めないでください。</p>
+      <p className="meta">公開すると、条件に合う新しい出品をメニューの「通知」でお知らせします。投稿には住所や連絡先を含めないでください。</p>
       <div className="form-actions">
         <button type="submit" className="secondary" value="preview">候補を探す</button>
         <button type="submit" value="post" disabled={busy}>{user ? '探しものを公開' : '登録・ログインして投稿'}</button>
@@ -251,6 +252,8 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const notificationFeed = useNotifications(api, user?.id);
+  const unreadNotifications = notificationFeed.data?.unread_count ?? 0;
   const refreshWants = async () => setWants((await api('wants')).wants);
   const refresh = () => Promise.all([api('catalog').then(setCatalog), refreshWants()]);
 
@@ -304,6 +307,20 @@ function App() {
     navigate('conversation', conversation.id);
   }
 
+  async function openNotifiedListing(entry) {
+    const latest = await api('catalog');
+    if (!latest.items.some(item => item.id === entry.listing_id)) throw new Error('この商品は表示できません。');
+    setCatalog(latest);
+
+    let needsReadRetry = false;
+    if (entry.read_at == null) {
+      try { await notificationFeed.markRead(entry.id); }
+      catch { needsReadRetry = true; }
+    }
+    navigate('item', entry.listing_id);
+    if (needsReadRetry) setMessage('通知の既読を反映できませんでした。');
+  }
+
   return <>
     <header className="site-header"><nav aria-label="メインナビゲーション">
       <div className="nav-browse">
@@ -315,6 +332,19 @@ function App() {
             onClick={() => navigate('wants')}>探しものポスト</button>
           {user && <button className="nav-link" aria-current={view === 'messages' || view === 'conversation' ? 'page' : undefined}
             onClick={() => navigate('messages')}>メッセージ</button>}
+          {user && <>
+            <button className="nav-link notification-nav" aria-current={view === 'notifications' ? 'page' : undefined}
+              aria-describedby={unreadNotifications ? 'notification-count' : undefined}
+              onClick={() => {
+                navigate('notifications');
+                notificationFeed.refresh();
+              }}>通知{unreadNotifications > 0 && <span className="notification-badge" aria-hidden="true">
+                {unreadNotifications > 99 ? '99+' : unreadNotifications}
+              </span>}</button>
+            <span id="notification-count" className="visually-hidden" role="status">
+              {unreadNotifications > 0 ? `未読の通知が${unreadNotifications}件あります。` : ''}
+            </span>
+          </>}
         </div>
       </div>
       <div className="navigation">
@@ -425,7 +455,7 @@ function App() {
             setWantDraft(emptyWant);
             await refreshWants();
             navigate('want', result.id);
-            setMessage('探しものを公開しました。');
+            setMessage('探しものを公開しました。条件に合う新しい出品は「通知」でお知らせします。');
           });
         }} />}
       {view === 'want' && (want ? <WantDetail want={want} items={catalog.items} openItem={openItem}
@@ -493,6 +523,7 @@ function App() {
       {user && (view === 'messages' || view === 'conversation') && <Messages key={view === 'messages' ? 'inbox' : selected}
         api={api} conversationId={selected} onOpen={id => navigate('conversation', id)} onBack={() => navigate('messages')}
         onBrowse={() => navigate('catalog')} onProduct={id => navigate('item', id)} />}
+      {user && view === 'notifications' && <Notifications feed={notificationFeed} onOpen={openNotifiedListing} />}
       {(view === 'register' || view === 'login') && <Auth mode={view} setMode={navigate} busy={busy} onAuth={(mode, credentials) => {
         if (!busy) run(async () => {
           const account = (await api(mode, credentials)).user;

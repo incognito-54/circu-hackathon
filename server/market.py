@@ -17,7 +17,7 @@ from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-from description_examples import description_examples
+from description_examples import description_examples, text_ngrams
 from learning import CATEGORIES, CONDITIONS, METRICS, cluster, estimate
 from listing_photos import MAX_ENCODED_LENGTH, prepare_photo
 
@@ -180,6 +180,17 @@ def init_db():
                 want_id {reference_type} NOT NULL REFERENCES wants(id)
             )
         """)
+        db.execute(f"""
+            CREATE TABLE IF NOT EXISTS want_notifications (
+                id {id_type} PRIMARY KEY,
+                want_id {reference_type} NOT NULL REFERENCES wants(id),
+                listing_id {reference_type} NOT NULL REFERENCES listings(id),
+                created_at BIGINT NOT NULL, read_at BIGINT,
+                UNIQUE (want_id, listing_id)
+            )
+        """)
+        db.execute("CREATE INDEX IF NOT EXISTS wants_by_requester ON wants (requester_id)")
+        db.execute("CREATE INDEX IF NOT EXISTS wants_open_by_category_budget ON wants (category, budget) WHERE closed_at IS NULL")
         db.execute("""
             CREATE TABLE IF NOT EXISTS rate_limits (
                 scope TEXT NOT NULL, subject TEXT NOT NULL, expires BIGINT NOT NULL, uses INTEGER NOT NULL,
@@ -257,6 +268,40 @@ def check_offer(db, requested, seller, category, price):
         raise Problem(400, "探しものと同じカテゴリを選んでください。")
     if price > want["budget"]:
         raise Problem(400, "探しものの予算内で価格を設定してください。")
+
+
+def matches_want_text(want_title, title_terms, description_terms, description_phrases):
+    wanted = text_ngrams(want_title)
+    shared_title = len(wanted & title_terms)
+    shorter = min(len(wanted), len(title_terms))
+    if shorter >= 2 and shared_title == shorter:
+        return True
+    if shared_title >= 3 and 2 * shared_title >= 0.22 * (len(wanted) + len(title_terms)):
+        return True
+    # Descriptions contain more incidental matches, so require a shared four-character phrase too.
+    shared_description = len(wanted & description_terms)
+    return (
+        shared_description >= max(3, 0.18 * len(wanted))
+        and bool(text_ngrams(want_title, width=4) & description_phrases)
+    )
+
+
+def create_want_notifications(db, listing_id, seller, title, description, category, price, requested):
+    title_terms = text_ngrams(title)
+    description_terms = text_ngrams(description)
+    description_phrases = text_ngrams(description, width=4)
+    now = int(time.time())
+    wants = db.execute("""SELECT id, title FROM wants
+        WHERE closed_at IS NULL AND category IN ('', ?) AND budget >= ? AND requester_id != ?""",
+        (category, price, seller))
+    matches = [
+        (listing_id, now, want["id"]) for want in wants
+        if want["id"] == requested or matches_want_text(want["title"], title_terms, description_terms, description_phrases)
+    ]
+    if matches:
+        db.executemany("""INSERT INTO want_notifications (listing_id, created_at, want_id)
+            SELECT ?, ?, id FROM wants WHERE id = ? AND closed_at IS NULL
+            ON CONFLICT (want_id, listing_id) DO NOTHING""", matches)
 
 
 def password_hash(password, salt):
@@ -530,12 +575,36 @@ class Handler(BaseHTTPRequestHandler):
             VALUES (?, ?, ?, ?) RETURNING id""", (conversation_id, viewer, body, int(time.time()))).fetchone()
         return 201, {"id": message["id"]}, None
 
+    def notifications_route(self, db, method, data, user):
+        if not user:
+            raise Problem(401, "ログインしてください。")
+        if method == "GET":
+            rows = db.execute("""SELECT n.id, n.want_id, w.title AS want_title,
+                    n.listing_id, l.title AS listing_title, l.price, n.created_at, n.read_at
+                FROM want_notifications n JOIN wants w ON w.id = n.want_id
+                    JOIN listings l ON l.id = n.listing_id
+                WHERE w.requester_id = ? ORDER BY n.created_at DESC, n.id DESC""", (user["id"],))
+            notifications = [dict(row) for row in rows]
+            return 200, {"notifications": notifications,
+                         "unread_count": sum(row["read_at"] is None for row in notifications)}, None
+        notification_id = data.get("id")
+        if type(notification_id) is not int or not 0 < notification_id < 2**63:
+            raise Problem(400, "通知が指定されていません。")
+        changed = db.execute("""UPDATE want_notifications SET read_at = COALESCE(read_at, ?)
+            WHERE id = ? AND want_id IN (SELECT id FROM wants WHERE requester_id = ?) RETURNING id""",
+            (int(time.time()), notification_id, user["id"])).fetchone()
+        if not changed:
+            raise Problem(404, "通知が見つかりません。")
+        return 200, {"id": changed["id"]}, None
+
     def route(self, db, method, path, data):
         token = self.token()
         user = db.execute("""SELECT u.id, u.name FROM users u JOIN sessions s ON u.id = s.user_id
             WHERE s.digest = ? AND s.expires > ?""", (session_digest(token), int(time.time()))).fetchone()
         if path == CONVERSATIONS_PATH or path.startswith(f"{CONVERSATIONS_PATH}/"):
             return self.conversation_route(db, method, path, data, user)
+        if (method, path) in (("GET", "/api/notifications"), ("POST", "/api/notifications/read")):
+            return self.notifications_route(db, method, data, user)
         if method == "GET":
             if path == "/api/health":
                 return 200, {"ok": True}, None
@@ -652,6 +721,7 @@ class Handler(BaseHTTPRequestHandler):
                                (item["id"], requested))
                 if photo is not None:
                     db.execute("INSERT INTO listing_photos(listing_id, jpeg) VALUES (?, ?)", (item["id"], photo))
+                create_want_notifications(db, item["id"], user["id"], title, description, category, price, requested)
                 return 201, {"id": item["id"]}, None
         if path == "/api/purchases":
             raise Problem(401, "ログインしてください。")

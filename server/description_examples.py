@@ -4,13 +4,13 @@ import re
 import unicodedata
 
 
-def title_bigrams(title):
-    words = re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", title).casefold())
-    return {word[index:index + 2] for word in words for index in range(len(word) - 1)}
+def text_ngrams(text, width=2):
+    words = re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", text).casefold())
+    return {word[index:index + width] for word in words for index in range(len(word) - width + 1)}
 
 
 def description_examples(db, title, category):
-    query = title_bigrams(title)
+    query = text_ngrams(title)
     if not query:
         return []
 
@@ -18,7 +18,7 @@ def description_examples(db, title, category):
         FROM listings WHERE category = ? ORDER BY id DESC LIMIT 200""", (category,))
     ranked = []
     for candidate in candidates:
-        terms = title_bigrams(candidate["title"])
+        terms = text_ngrams(candidate["title"])
         similarity = 2 * len(query & terms) / (len(query) + len(terms))
         if similarity >= 0.25:
             ranked.append((similarity, {"商品名": candidate["title"], "説明の抜粋": candidate["excerpt"]}))

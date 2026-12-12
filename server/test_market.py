@@ -323,6 +323,74 @@ class MarketplaceTest(unittest.TestCase):
         for _ in range(2):
             self.assertEqual(self.call(buyer, "wants/close", result), (200, result))
 
+    def test_new_matching_listings_create_private_want_notifications(self):
+        buyer = self.register("通知の購入希望者")
+        seller = self.register("通知の出品者")
+        other = self.register("通知の別アカウント")
+        request = {"title": "家でハンドドリップのコーヒーを淹れたい", "category": "暮らし", "budget": 2500}
+        status, want = self.call(buyer, "wants", request)
+        self.assertEqual(status, 201)
+        status, closed_want = self.call(buyer, "wants", request)
+        self.assertEqual(status, 201)
+        self.assertEqual(self.call(buyer, "wants/close", closed_want)[0], 200)
+
+        coffee = {**PHOTO_LISTING, "title": "耐熱ガラスのｺｰﾋｰサーバー", "price": 2500}
+        self.assertEqual(self.call(buyer, "listings", coffee)[0], 201)
+        for fields in ({"title": "木製の小物入れ", "description": "玄関で鍵を保管する箱です。"},
+                       {"price": 2501}, {"category": "家電"}):
+            self.assertEqual(self.call(seller, "listings", {**coffee, **fields})[0], 201)
+        empty_inbox = (200, {"notifications": [], "unread_count": 0})
+        self.assertEqual(self.call(buyer, "notifications"), empty_inbox)
+        self.assertEqual(self.call(other, "notifications"), empty_inbox)
+        self.assertEqual(self.call(self.guest, "notifications")[0], 401)
+        self.assertEqual(self.call(self.guest, "notifications/read", {"id": 1})[0], 401)
+
+        status, categoryless = self.call(other, "wants", {**request, "category": ""})
+        self.assertEqual(status, 201)
+        status, listed = self.call(seller, "listings", coffee)
+        self.assertEqual(status, 201)
+        status, described = self.call(seller, "listings", {**PHOTO_LISTING, "title": "キッチン用のガラス器",
+            "description": "ハンドドリップのコーヒーを淹れるのに使えます。"})
+        self.assertEqual(status, 201)
+        status, linked = self.call(seller, "listings", {**coffee, "want_id": want["id"]})
+        self.assertEqual(status, 201)
+        status, direct_only = self.call(seller, "listings", {**PHOTO_LISTING, "title": "木製の台",
+            "description": "小さな道具を収納できます。", "want_id": want["id"]})
+        self.assertEqual(status, 201)
+
+        market.init_db()
+        status, inbox = self.call(buyer, "notifications")
+        self.assertEqual(status, 200)
+        self.assertEqual(inbox["unread_count"], 4)
+        notifications = inbox["notifications"]
+        self.assertEqual([row["listing_id"] for row in notifications],
+                         [direct_only["id"], linked["id"], described["id"], listed["id"]])
+        self.assertEqual({row["want_id"] for row in notifications}, {want["id"]})
+        latest = notifications[0]
+        self.assertEqual(latest, {"id": latest["id"], "want_id": want["id"], "want_title": request["title"],
+            "listing_id": direct_only["id"], "listing_title": "木製の台", "price": PHOTO_LISTING["price"],
+            "created_at": latest["created_at"], "read_at": None})
+        self.assertIsInstance(latest["created_at"], int)
+        self.assertEqual(self.call(seller, "notifications"), empty_inbox)
+        self.assertEqual({row["want_id"] for row in self.call(other, "notifications")[1]["notifications"]},
+                         {categoryless["id"]})
+        self.assertEqual(self.call(other, "notifications")[1]["unread_count"], 3)
+        target = {"id": latest["id"]}
+        self.assertEqual(self.call(other, "notifications/read", target)[0], 404)
+        self.assertEqual(self.call(buyer, "notifications/read", {"id": True})[0], 400)
+        for _ in range(2):
+            self.assertEqual(self.call(buyer, "notifications/read", target), (200, target))
+            inbox = self.call(buyer, "notifications")[1]
+            self.assertEqual(inbox["unread_count"], 3)
+            self.assertIsInstance(inbox["notifications"][0]["read_at"], int)
+
+    def test_listing_rolls_back_if_notification_creation_fails(self):
+        seller = self.register("出品の巻き戻し確認用")
+        with patch.object(market, "create_want_notifications", side_effect=market.Problem(503, "テスト用の失敗")):
+            self.assertEqual(self.call(seller, "listings", PHOTO_LISTING)[0], 503)
+        self.assertNotIn(PHOTO_LISTING["title"],
+                         {item["title"] for item in self.call(self.guest, "catalog")[1]["items"]})
+
     def test_listing_photo_is_public_without_metadata_and_persists_after_purchase(self):
         seller = self.register("写真を登録する出品者")
         buyer = self.register("写真を確認する購入者")
