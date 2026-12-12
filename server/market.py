@@ -28,6 +28,8 @@ DB = Path(os.environ.get("MARKET_DB", ROOT / ".market.sqlite3"))
 TTL = 86_400
 JSON_BODY_LIMIT = 8192
 LISTING_PHOTO_PREFIX = "/api/listing-photos/"
+CONVERSATIONS_PATH = "/api/conversations"
+MESSAGE_BODY_LIMIT = 1000
 ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 DESCRIPTION_INSTRUCTION = (
     "フリマアプリの商品説明を、自然な日本語の一〜二文で下書きする。"
@@ -146,6 +148,25 @@ def init_db():
                 jpeg {bytes_type} NOT NULL
             )
         """)
+        db.execute(f"""
+            CREATE TABLE IF NOT EXISTS conversations (
+                id {id_type} PRIMARY KEY,
+                listing_id {reference_type} NOT NULL REFERENCES listings(id),
+                buyer_id {reference_type} NOT NULL REFERENCES users(id),
+                created_at BIGINT NOT NULL,
+                UNIQUE (listing_id, buyer_id)
+            )
+        """)
+        db.execute(f"""
+            CREATE TABLE IF NOT EXISTS conversation_messages (
+                id {id_type} PRIMARY KEY,
+                conversation_id {reference_type} NOT NULL REFERENCES conversations(id),
+                sender_id {reference_type} NOT NULL REFERENCES users(id),
+                body TEXT NOT NULL, created_at BIGINT NOT NULL
+            )
+        """)
+        db.execute("""CREATE INDEX IF NOT EXISTS conversation_messages_chronological
+            ON conversation_messages (conversation_id, created_at, id)""")
         db.execute(f"""
             CREATE TABLE IF NOT EXISTS wants (
                 id {id_type} PRIMARY KEY, requester_id {reference_type} NOT NULL REFERENCES users(id),
@@ -332,6 +353,19 @@ LIST_QUERY = """SELECT l.id, l.seller_id, l.title, l.description, l.category, l.
                LEFT JOIN want_offers o ON o.listing_id = l.id
                LEFT JOIN listing_photos p ON p.listing_id = l.id"""
 
+CONVERSATION_QUERY = """
+    SELECT c.id, c.listing_id, l.title, u.name AS counterpart, latest.body AS last_message,
+           COALESCE(latest.created_at, c.created_at) AS updated_at
+    FROM conversations c
+    JOIN listings l ON l.id = c.listing_id
+    JOIN users u ON u.id = CASE WHEN c.buyer_id = ? THEN l.seller_id ELSE c.buyer_id END
+    LEFT JOIN conversation_messages latest ON latest.id = (
+        SELECT id FROM conversation_messages WHERE conversation_id = c.id
+        ORDER BY created_at DESC, id DESC LIMIT 1
+    )
+    WHERE (c.buyer_id = ? OR l.seller_id = ?)
+"""
+
 
 def listing_summary(row):
     return dict(row, has_photo=bool(row["has_photo"]))
@@ -443,10 +477,65 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def conversation_route(self, db, method, path, data, user):
+        if not user:
+            raise Problem(401, "ログインしてください。")
+        viewer = user["id"]
+        participant = (viewer, viewer, viewer)
+        if path == CONVERSATIONS_PATH:
+            if method == "GET":
+                rows = db.execute(f"""{CONVERSATION_QUERY} AND latest.id IS NOT NULL
+                    ORDER BY latest.created_at DESC, latest.id DESC""", participant)
+                return 200, {"conversations": [dict(row) for row in rows]}, None
+            listing_id = data.get("listing_id")
+            if type(listing_id) is not int or not 0 < listing_id < 2**63:
+                raise Problem(400, "商品が指定されていません。")
+            listing = db.execute("SELECT seller_id FROM listings WHERE id = ?", (listing_id,)).fetchone()
+            if not listing:
+                raise Problem(404, "商品が見つかりません。")
+            if listing["seller_id"] == viewer:
+                raise Problem(409, "自分の出品にはメッセージを送れません。")
+            inserted = db.execute("""INSERT INTO conversations(listing_id, buyer_id, created_at)
+                VALUES (?, ?, ?) ON CONFLICT (listing_id, buyer_id) DO NOTHING RETURNING id""",
+                (listing_id, viewer, int(time.time()))).fetchone()
+            conversation = inserted or db.execute("SELECT id FROM conversations WHERE listing_id = ? AND buyer_id = ?",
+                                                  (listing_id, viewer)).fetchone()
+            return 200, {"id": conversation["id"]}, None
+        identifier = path.removeprefix(f"{CONVERSATIONS_PATH}/")
+        if not (1 <= len(identifier) <= 19 and identifier.isascii() and identifier.isdecimal()
+                and 0 < int(identifier) < 2**63):
+            raise Problem(404, "会話が見つかりません。")
+        conversation_id = int(identifier)
+        conversation = db.execute(f"{CONVERSATION_QUERY} AND c.id = ?",
+                                  (*participant, conversation_id)).fetchone()
+        if not conversation:
+            raise Problem(404, "会話が見つかりません。")
+        if method == "GET":
+            rows = db.execute("""SELECT m.id, m.body, u.name AS sender_name, m.sender_id = ? AS mine, m.created_at
+                FROM conversation_messages m JOIN users u ON u.id = m.sender_id
+                WHERE m.conversation_id = ? ORDER BY m.created_at, m.id""", (viewer, conversation_id))
+            messages = [dict(row, mine=bool(row["mine"])) for row in rows]
+            summary = dict(conversation)
+            if messages:
+                summary.update(last_message=messages[-1]["body"], updated_at=messages[-1]["created_at"])
+            return 200, {"conversation": summary, "messages": messages}, None
+        body = field(data, "body", 1, MESSAGE_BODY_LIMIT, "メッセージ")
+        try:
+            body.encode("utf-8")
+            if "\x00" in body:
+                raise ValueError
+        except ValueError:
+            raise Problem(400, "メッセージに使用できない文字が含まれています。") from None
+        message = db.execute("""INSERT INTO conversation_messages(conversation_id, sender_id, body, created_at)
+            VALUES (?, ?, ?, ?) RETURNING id""", (conversation_id, viewer, body, int(time.time()))).fetchone()
+        return 201, {"id": message["id"]}, None
+
     def route(self, db, method, path, data):
         token = self.token()
         user = db.execute("""SELECT u.id, u.name FROM users u JOIN sessions s ON u.id = s.user_id
             WHERE s.digest = ? AND s.expires > ?""", (session_digest(token), int(time.time()))).fetchone()
+        if path == CONVERSATIONS_PATH or path.startswith(f"{CONVERSATIONS_PATH}/"):
+            return self.conversation_route(db, method, path, data, user)
         if method == "GET":
             if path == "/api/health":
                 return 200, {"ok": True}, None

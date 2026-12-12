@@ -238,6 +238,7 @@ textarea { resize: vertical; }
 .item-seller { display: flex; flex-wrap: wrap; gap: 3px 13px; padding-block: 11px; border-block: 1px solid var(--line); color: var(--muted); font-size: .84rem; }
 .item-seller span { font-size: .8rem; }
 .item-panel button { justify-self: start; }
+.item-actions { display: flex; flex-wrap: wrap; gap: 8px 12px; }
 .related { margin-top: 34px; padding-top: 17px; border-top: 1px solid var(--line); }
 .related .grid { margin-top: 12px; }
 .checkout-item { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 14px; align-items: center; overflow-wrap: anywhere; }
@@ -245,6 +246,45 @@ textarea { resize: vertical; }
 .receipts li { display: grid; grid-template-columns: 62px minmax(0, 1fr) auto; align-items: center; gap: 11px; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .receipts li span { overflow-wrap: anywhere; }
 .checkout-item .photo-unavailable, .receipts .photo-unavailable { font-size: .64rem; line-height: 1.25; }
+
+.messages-panel { max-width: 760px; }
+.messages-panel .notice { margin-bottom: 0; }
+.messages-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.inbox-list, .message-history { list-style: none; margin: 0; padding: 0; }
+.inbox-list { border-top: 1px solid var(--line); }
+.inbox-list li { border-bottom: 1px solid var(--line); }
+.inbox-list button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  width: 100%;
+  padding: 12px;
+  color: var(--ink);
+  background: transparent;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.inbox-list button:hover:enabled { background: #eeebe0; }
+.inbox-time { white-space: nowrap; }
+.inbox-preview { grid-column: 1 / -1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.message-product { display: grid; gap: 4px; }
+.message-history {
+  display: grid;
+  gap: 12px;
+  max-height: min(45vh, 420px);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  border-block: 1px solid var(--line);
+  padding-block: 12px;
+}
+.message-history li { justify-self: start; max-width: 88%; }
+.message-history li.message-mine { justify-self: end; }
+.message-history .meta { display: block; margin-inline: 4px; overflow-wrap: anywhere; }
+.message-mine .meta { text-align: end; }
+.message-history p { padding: 8px 12px; border-radius: 7px; background: #eeebe0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.message-mine p { background: #e8eddf; }
+.message-compose { display: grid; gap: 8px; }
+.message-compose button { justify-self: end; }
 
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
   .card img, .featured-product img { transition: transform .22s ease; }

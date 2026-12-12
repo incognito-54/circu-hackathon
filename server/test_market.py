@@ -108,6 +108,69 @@ class MarketplaceTest(unittest.TestCase):
         self.assertEqual(latest["sold"], 1)
         self.assertNotIn("buyer_id", latest)
 
+    def test_listing_conversation_is_private_and_supports_replies(self):
+        seller = self.register("メッセージ出品者")
+        buyer = self.register("メッセージ購入希望者")
+        outsider = self.register("別の購入希望者")
+        listing = {"listing_id": self.call(seller, "listings", PHOTO_LISTING)[1]["id"]}
+
+        self.assertEqual(self.call(self.guest, "conversations")[0], 401)
+        self.assertEqual(self.call(self.guest, "conversations", listing)[0], 401)
+        self.assertEqual(self.call(seller, "conversations", listing)[0], 409)
+        self.assertEqual(self.call(buyer, "conversations", {"listing_id": True})[0], 400)
+        self.assertEqual(self.call(buyer, "conversations", {"listing_id": 2**63})[0], 400)
+        self.assertEqual(self.call(buyer, "conversations", {"listing_id": 2**63 - 1})[0], 404)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            first = executor.submit(self.call, buyer, "conversations", listing)
+            second = executor.submit(self.call, buyer, "conversations", listing)
+            status, opened = first.result()
+            self.assertEqual(second.result(), (status, opened))
+        self.assertEqual(status, 200)
+        path = f"conversations/{opened['id']}"
+
+        self.assertEqual(self.call(seller, "conversations"), (200, {"conversations": []}))
+        self.assertEqual(self.call(buyer, "conversations"), (200, {"conversations": []}))
+        status, empty = self.call(buyer, path)
+        self.assertEqual(status, 200)
+        self.assertEqual(empty["messages"], [])
+        self.assertIsNone(empty["conversation"]["last_message"])
+        self.assertEqual(self.call(self.guest, path)[0], 401)
+        self.assertEqual(self.call(outsider, path)[0], 404)
+        self.assertEqual(self.call(outsider, path, {"body": "他人の会話"})[0], 404)
+        self.assertEqual(self.call(buyer, "conversations/99999999999999999999")[0], 404)
+        for body in (" ", "あ" * 1001, "a\x00b", "\ud800"):
+            self.assertEqual(self.call(buyer, path, {"body": body})[0], 400)
+
+        inquiry = "  まだ購入できますか？\n発送日はいつですか？  "
+        status, sent = self.call(buyer, path, {"body": inquiry})
+        self.assertEqual(status, 201)
+        status, second_thread = self.call(outsider, "conversations", listing)
+        self.assertEqual(status, 200)
+        self.assertNotEqual(second_thread["id"], opened["id"])
+        self.assertEqual(self.call(outsider, f"conversations/{second_thread['id']}", {"body": "在庫の確認"})[0], 201)
+        reply = "購入できます。金曜に発送予定です。"
+        status, answered = self.call(seller, path, {"body": reply})
+        self.assertEqual(status, 201)
+        market.init_db()
+
+        status, seller_inbox = self.call(seller, "conversations")
+        self.assertEqual(status, 200)
+        self.assertEqual([row["id"] for row in seller_inbox["conversations"]], [opened["id"], second_thread["id"]])
+        self.assertEqual(seller_inbox["conversations"][0]["counterpart"], "メッセージ購入希望者")
+        status, detail = self.call(buyer, path)
+        self.assertEqual(status, 200)
+        messages = detail["messages"]
+        self.assertEqual(detail["conversation"], {
+            **opened, **listing, "title": PHOTO_LISTING["title"], "counterpart": "メッセージ出品者",
+            "last_message": reply, "updated_at": messages[-1]["created_at"],
+        })
+        self.assertEqual([(m["id"], m["sender_name"], m["mine"], m["body"]) for m in messages], [
+            (sent["id"], "メッセージ購入希望者", True, inquiry.strip()),
+            (answered["id"], "メッセージ出品者", False, reply),
+        ])
+        self.assertEqual([m["mine"] for m in self.call(seller, path)[1]["messages"]], [False, True])
+        self.assertEqual(self.call(outsider, path)[0], 404)
+
     def test_session_and_models(self):
         client = self.register("テストユーザー")
         account = {"name": "テストユーザー", "password": "synthetic-password"}

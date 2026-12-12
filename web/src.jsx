@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { matchWant, similarListings, suggestWants } from './recommendations.mjs';
 import { ListingPhotoInput } from './listing-photo.jsx';
+import { Messages } from './messages.jsx';
 import { featuredPhoto, findProductPhoto } from './product-photos.mjs';
 import heroPhoto from './assets/circu-market.webp';
 import './style.css';
@@ -13,8 +14,8 @@ async function api(path, data) {
   const response = await fetch(`/api/${path}`, data === undefined ? {} : {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
   });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error || '操作を完了できませんでした。');
+  const result = await response.json().catch(() => null);
+  if (!response.ok || result == null) throw new Error(result?.error || '操作を完了できませんでした。');
   return result;
 }
 
@@ -298,6 +299,11 @@ function App() {
     navigate('item', entry.id);
   }
 
+  async function openSellerMessage(listingId) {
+    const conversation = await api('conversations', { listing_id: listingId });
+    navigate('conversation', conversation.id);
+  }
+
   return <>
     <header className="site-header"><nav aria-label="メインナビゲーション">
       <div className="nav-browse">
@@ -307,6 +313,8 @@ function App() {
             onClick={() => navigate('catalog')}>商品一覧</button>
           <button className="nav-link" aria-current={view.startsWith('want') ? 'page' : undefined}
             onClick={() => navigate('wants')}>探しものポスト</button>
+          {user && <button className="nav-link" aria-current={view === 'messages' || view === 'conversation' ? 'page' : undefined}
+            onClick={() => navigate('messages')}>メッセージ</button>}
         </div>
       </div>
       <div className="navigation">
@@ -447,9 +455,14 @@ function App() {
               <strong className="total">{yen.format(item.price)}</strong>
               <p className="description">{item.description}</p>
               <p className="item-seller">出品者 {item.seller}{findProductPhoto(item)?.demo && <span>デモ商品のイメージ画像</span>}</p>
-              {item.sold ? <p className="sold-label">売り切れ</p> : user?.id === item.seller_id ? <p>あなたの出品です。</p> :
-                user ? <button onClick={() => setView('checkout')}>購入手続きへ</button> :
-                  <button onClick={() => authenticate('login', 'item', item.id)}>ログインして購入</button>}
+              {item.sold && <p className="sold-label">売り切れ</p>}
+              {user?.id === item.seller_id ? !item.sold && <p>あなたの出品です。</p> :
+                <div className="item-actions">
+                  {!item.sold && (user ? <button disabled={busy} onClick={() => setView('checkout')}>購入手続きへ</button> :
+                    <button onClick={() => authenticate('login', 'item', item.id)}>ログインして購入</button>)}
+                  <button type="button" className="secondary" disabled={busy} onClick={() => user ?
+                    run(() => openSellerMessage(item.id)) : authenticate('login', 'message-start', item.id)}>出品者にメッセージ</button>
+                </div>}
             </div>
           </div>
         </section>
@@ -481,11 +494,21 @@ function App() {
           <ProductPhoto item={entry} /><span>{entry.title}</span><strong>{yen.format(entry.price)}</strong>
         </li>)}</ul> : <p>購入履歴はまだありません。</p>}
       </section>}
+      {user && (view === 'messages' || view === 'conversation') && <Messages key={view === 'messages' ? 'inbox' : selected}
+        api={api} conversationId={selected} onOpen={id => navigate('conversation', id)} onBack={() => navigate('messages')}
+        onBrowse={() => navigate('catalog')} onProduct={id => navigate('item', id)} />}
       {(view === 'register' || view === 'login') && <Auth mode={view} setMode={navigate} busy={busy} onAuth={(mode, credentials) => {
         if (!busy) run(async () => {
-          setUser((await api(mode, credentials)).user);
+          const account = (await api(mode, credentials)).user;
+          setUser(account);
           await refreshWants();
-          navigate(afterAuth.view, afterAuth.id);
+          if (afterAuth.view === 'message-start') {
+            const listing = catalog.items.find(entry => entry.id === afterAuth.id);
+            navigate('item', afterAuth.id);
+            if (listing && listing.seller_id !== account.id) await openSellerMessage(listing.id);
+          } else {
+            navigate(afterAuth.view, afterAuth.id);
+          }
         });
       }} />}
       {view === 'listing' && (selected && (!want || want.closed) ? <section className="form">
