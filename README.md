@@ -63,7 +63,7 @@ python3 server/market.py
 
 ## Gemini
 
-`GEMINI_API_KEY` と、対象アカウントで利用できるモデルIDを `GEMINI_MODEL` に設定してPythonサーバーを起動します。商品名・カテゴリ・状態のみを送信し、返った説明は出品者が編集してから保存できます。[Gemini APIの仕様](https://aistudio.google.com/api-reference/interactions-api)
+`GEMINI_API_KEY` と、対象アカウントで利用できるモデルIDを `GEMINI_MODEL` に設定してPythonサーバーを起動します。今回の商品名・カテゴリ・状態に加え、同カテゴリで商品名が近い公開出品を最大3件、説明の書き方の参考として送ります。参考出品が見つからない場合は今回の商品情報だけで生成します。返った説明は出品者が編集してから保存できます。[Gemini APIの仕様](https://aistudio.google.com/api-reference/interactions-api)
 
 Cloud Runでは `GEMINI_GOOGLE_CLOUD_PROJECT` に課金先プロジェクトIDを設定すると、実行サービスアカウントでGoogle CloudのGeminiを利用します。APIを有効にし、サービスアカウントに `aiplatform.endpoints.predict` 権限を付与して、`GEMINI_MODEL=gemini-3.1-flash-lite` を設定します。ローカルで同じ接続方式を使う場合は、起動手順に加えてアプリケーションのデフォルト認証情報を設定します。生成はアプリ全体で1日30回（UTC）、利用者ごとに1分4回までです。[Google CloudのGemini API](https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/models/inference)
 

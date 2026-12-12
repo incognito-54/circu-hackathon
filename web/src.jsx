@@ -78,7 +78,7 @@ function ListingForm({ categories, conditions, want, wants, onSave, run, busy })
       const result = await api('description', { title, category, condition });
       setFields(current => ({ ...current, description: result.description }));
     })}>Geminiで説明の下書きを作る</button>
-    <p className="meta">下書きの生成には、商品名・カテゴリ・状態をGeminiに送ります。</p>
+    <p className="meta">商品名・カテゴリ・状態と、似た出品があれば説明の一部をGeminiに送ります。</p>
     <label>価格（円）<input type="number" name="price" value={fields.price} onChange={change} required
       min="100" max={want?.budget ?? 1000000} /></label>
     <button type="button" className="secondary" disabled={busy} onClick={() => run(async () => {

@@ -128,15 +128,40 @@ class MarketplaceTest(unittest.TestCase):
                 patch.object(market, "urlopen", return_value=io.BytesIO(json.dumps(model_reply).encode())) as call:
             result = self.call(client, "description", {**payload, "title": "カメラ", "password": "do not send"})
             self.assertEqual(result, (200, {"description": "説明文の下書き"}))
-            self.assertNotIn("do not send", call.call_args.args[0].data.decode())
+            request = json.loads(call.call_args.args[0].data)
+            self.assertNotIn("do not send", request["input"])
+            self.assertEqual(json.loads(request["input"])["参考出品"][0]["商品名"], "フィルムカメラ入門セット")
         with patch.dict(os.environ, {"GEMINI_API_KEY": "", "GEMINI_GOOGLE_CLOUD_PROJECT": "demo-project",
                                      "GEMINI_MODEL": "gemini-3.1-flash-lite"}), \
                 patch.object(market, "gemini_cloud_description", return_value="説明文の下書き") as call:
-            result = self.call(client, "description", {**payload, "title": "カメラ", "password": "do not send"})
+            result = self.call(client, "description", {**payload, "title": "炊飯器", "password": "do not send"})
             self.assertEqual(result, (200, {"description": "説明文の下書き"}))
             project, model, product = call.call_args.args
             self.assertEqual((project, model), ("demo-project", "gemini-3.1-flash-lite"))
-            self.assertEqual(json.loads(product), {"商品名": "カメラ", "カテゴリ": "家電", "状態": "良好"})
+            self.assertEqual(json.loads(product), {
+                "今回の商品": {"商品名": "炊飯器", "カテゴリ": "家電", "状態": "良好"}, "参考出品": [],
+            })
+
+    def test_description_ranks_similar_listings_in_the_same_category(self):
+        seller = self.register("参考出品者")
+        category, condition = "暮らし", "良好"
+        example_text = "一文目で商品を紹介し、二文目で状態を補足します。" * 13
+        for title, item_category in [("ガラスの急須", category), ("白い急須", category), ("陶器の急須", category),
+                                     ("ガラス製の急須", category), ("ガラスの急須", "本・ホビー"), ("ワイングラス", category)]:
+            listing = {"title": title, "description": example_text if item_category == category else "別カテゴリの出品です。",
+                       "category": item_category,
+                       "condition": condition, "price": 1500}
+            self.assertEqual(self.call(seller, "listings", listing)[0], 201)
+
+        with patch.dict(os.environ, {"GEMINI_GOOGLE_CLOUD_PROJECT": "demo-project", "GEMINI_MODEL": "test"}), \
+                patch.object(market, "gemini_cloud_description", return_value="説明文の下書き") as call:
+            listing = {"title": "ガラスの急須", "category": category, "condition": condition}
+            self.assertEqual(self.call(seller, "description", listing), (200, {"description": "説明文の下書き"}))
+
+        prompt = json.loads(call.call_args.args[2])
+        examples = prompt["参考出品"]
+        self.assertEqual(examples, [{"商品名": title, "説明の抜粋": example_text[:240]}
+                                    for title in ("ガラスの急須", "ガラス製の急須", "陶器の急須")])
 
     def test_seed_and_login_name_limit(self):
         market.init_db()
